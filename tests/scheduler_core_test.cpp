@@ -339,6 +339,61 @@ TEST(SchedulerCore, NextWakeupClampsToNowWhenTriggerIsAlreadyPast) {
   EXPECT_EQ(core.next_wakeup(kBase + 50ms), kBase + 50ms);
 }
 
+// ---- shutdown ----
+
+TEST(SchedulerCore, BeginShutdownRejectsAllPendingInEdfOrder) {
+  RecordingSink sink;
+  SchedulerConfig config;
+  config.max_batch_size = 8;
+  config.max_wait = 1h;
+  SchedulerCore core(config, sink);
+
+  ASSERT_TRUE(core.on_arrival(req(1, kBase + 30ms), kBase).dispatches.empty());
+  ASSERT_TRUE(core.on_arrival(req(2, kBase + 10ms), kBase).dispatches.empty());
+  const auto step = core.begin_shutdown();
+
+  ASSERT_EQ(step.outcomes.size(), 2u);
+  EXPECT_EQ(step.outcomes[0].request_id, 2u); // EDF order: earliest deadline first
+  EXPECT_EQ(step.outcomes[1].request_id, 1u);
+  for (const auto& outcome : step.outcomes) {
+    EXPECT_EQ(outcome.status, OutcomeStatus::kRejected);
+    EXPECT_EQ(outcome.reject_reason, RejectReason::kShutdown);
+  }
+  EXPECT_EQ(core.pending_count(), 0u);
+  EXPECT_TRUE(core.shutdown_complete());
+}
+
+TEST(SchedulerCore, ArrivalDuringShutdownIsRejected) {
+  RecordingSink sink;
+  SchedulerConfig config;
+  SchedulerCore core(config, sink);
+  (void)core.begin_shutdown();
+
+  const auto step = core.on_arrival(req(1, kBase + 1h), kBase);
+  EXPECT_TRUE(step.dispatches.empty());
+  ASSERT_EQ(step.outcomes.size(), 1u);
+  EXPECT_EQ(step.outcomes[0].reject_reason, RejectReason::kShutdown);
+}
+
+TEST(SchedulerCore, ShutdownWaitsForInflightBatches) {
+  RecordingSink sink;
+  SchedulerConfig config;
+  config.max_batch_size = 1;
+  SchedulerCore core(config, sink);
+
+  const auto first = core.on_arrival(req(1, kBase + 1h), kBase);
+  ASSERT_EQ(first.dispatches.size(), 1u);
+  (void)core.begin_shutdown();
+  EXPECT_TRUE(core.shutting_down());
+  EXPECT_FALSE(core.shutdown_complete()); // batch 1 still on a worker
+
+  const auto step = core.on_completion(first.dispatches[0].id, {resp(1)}, kBase + 1ms);
+  EXPECT_TRUE(step.dispatches.empty()); // completion never restarts dispatch
+  ASSERT_EQ(step.outcomes.size(), 1u);
+  EXPECT_EQ(step.outcomes[0].status, OutcomeStatus::kOk);
+  EXPECT_TRUE(core.shutdown_complete());
+}
+
 // ---- ticks and determinism ----
 
 TEST(SchedulerCore, TicksStrictlyIncreaseAcrossAllEvents) {

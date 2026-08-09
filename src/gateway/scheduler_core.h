@@ -95,7 +95,10 @@ class SchedulerCore {
   [[nodiscard]] SchedulerStep on_arrival(Request request, Clock::TimePoint now) {
     SchedulerStep step;
     emit(RequestEnqueued{request.id, request.client_id});
-    if (request.cancel_token != nullptr && request.cancel_token->cancelled()) {
+    if (shutting_down_) {
+      emit(RequestRejected{request.id, RejectReason::kShutdown});
+      step.outcomes.push_back(rejected_outcome(request.id, RejectReason::kShutdown));
+    } else if (request.cancel_token != nullptr && request.cancel_token->cancelled()) {
       emit(RequestCancelled{request.id});
       step.outcomes.push_back(cancelled_outcome(request.id));
     } else if (infeasible(request, now)) {
@@ -127,6 +130,27 @@ class SchedulerCore {
     }
     dispatch_ready(now, step);
     return step;
+  }
+
+  // Enters shutdown: every pending request is rejected with kShutdown (in
+  // EDF order, deterministically) and no further batch ever dispatches.
+  // Arrivals after this are rejected on sight. In-flight batches complete
+  // normally; the driver waits for them via shutdown_complete().
+  [[nodiscard]] SchedulerStep begin_shutdown() {
+    shutting_down_ = true;
+    SchedulerStep step;
+    for (Pending& pending : pending_) {
+      const std::uint64_t id = pending.request.id;
+      emit(RequestRejected{id, RejectReason::kShutdown});
+      step.outcomes.push_back(rejected_outcome(id, RejectReason::kShutdown));
+    }
+    pending_.clear();
+    return step;
+  }
+
+  [[nodiscard]] bool shutting_down() const { return shutting_down_; }
+  [[nodiscard]] bool shutdown_complete() const {
+    return shutting_down_ && inflight_batches_.empty();
   }
 
   // Re-evaluates time-based triggers (max_wait, slack). The driver calls
@@ -186,6 +210,9 @@ class SchedulerCore {
   }
 
   [[nodiscard]] bool should_dispatch(Clock::TimePoint now) const {
+    if (shutting_down_) {
+      return false;
+    }
     if (pending_.empty() || inflight_batches_.size() >= config_.max_inflight_batches) {
       return false;
     }
@@ -259,6 +286,7 @@ class SchedulerCore {
   std::uint64_t tick_ = 0;
   std::uint64_t arrival_seq_ = 0;
   std::uint64_t batch_seq_ = 0;
+  bool shutting_down_ = false;
 };
 
 } // namespace replayarena

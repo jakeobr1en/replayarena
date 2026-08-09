@@ -76,6 +76,18 @@ class RequestQueue {
     return PushResult::kOk;
   }
 
+  // Blocks until a slot frees or the queue closes (no deadline). For
+  // producers whose items must not be dropped, e.g. worker completions.
+  PushResult push(T value, CancelTokenPtr token = nullptr) {
+    std::unique_lock<std::mutex> lock(mutex_);
+    not_full_.wait(lock, [this] { return closed_ || count_ < capacity_; });
+    if (closed_) {
+      return PushResult::kClosed;
+    }
+    emplace_locked(std::move(value), std::move(token));
+    return PushResult::kOk;
+  }
+
   // Blocks until a slot frees, the deadline passes, or the queue closes.
   PushResult push(T value, Deadline deadline, CancelTokenPtr token = nullptr) {
     std::unique_lock<std::mutex> lock(mutex_);
@@ -97,6 +109,21 @@ class RequestQueue {
         }
         return PushResult::kTimeout;
       }
+    }
+  }
+
+  // Single consumer only, no deadline: blocks until an item is available or
+  // the queue is closed and drained (the only case returning nullopt).
+  std::optional<T> pop() {
+    std::unique_lock<std::mutex> lock(mutex_);
+    for (;;) {
+      if (std::optional<T> value = take_front_locked()) {
+        return value;
+      }
+      if (closed_) {
+        return std::nullopt;
+      }
+      not_empty_.wait(lock);
     }
   }
 
