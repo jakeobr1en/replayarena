@@ -40,3 +40,4 @@ target_link_libraries(replayarena PRIVATE replayarena_options)
 
 enable_testing()
 add_subdirectory(tests)
+add_subdirectory(bench)
