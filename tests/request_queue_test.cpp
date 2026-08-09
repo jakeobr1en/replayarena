@@ -5,6 +5,7 @@
 #include <gtest/gtest.h>
 #include <memory>
 #include <optional>
+#include <thread>
 #include <utility>
 
 namespace replayarena {
@@ -129,6 +130,49 @@ TEST(RequestQueue, MoveOnlyPayload) {
   auto out = queue.pop(expired());
   ASSERT_TRUE(out.has_value());
   EXPECT_EQ(**out, 42);
+}
+
+TEST(RequestQueue, IndefinitePopReturnsItemPushedLater) {
+  RequestQueue<int> queue(1);
+  std::thread producer([&queue] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    ASSERT_EQ(queue.try_push(42), PushResult::kOk);
+  });
+  EXPECT_EQ(queue.pop(), std::optional<int>(42)); // blocks until push
+  producer.join();
+}
+
+TEST(RequestQueue, IndefinitePopReturnsEmptyOnClose) {
+  RequestQueue<int> queue(1);
+  std::thread closer([&queue] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    queue.close();
+  });
+  EXPECT_EQ(queue.pop(), std::nullopt);
+  closer.join();
+}
+
+TEST(RequestQueue, IndefinitePushWaitsForSpace) {
+  RequestQueue<int> queue(1);
+  ASSERT_EQ(queue.try_push(1), PushResult::kOk);
+  std::thread consumer([&queue] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    EXPECT_EQ(queue.pop(), std::optional<int>(1));
+  });
+  EXPECT_EQ(queue.push(2), PushResult::kOk); // blocks until pop frees a slot
+  consumer.join();
+  EXPECT_EQ(queue.pop(), std::optional<int>(2));
+}
+
+TEST(RequestQueue, IndefinitePushReturnsClosedOnClose) {
+  RequestQueue<int> queue(1);
+  ASSERT_EQ(queue.try_push(1), PushResult::kOk);
+  std::thread closer([&queue] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    queue.close();
+  });
+  EXPECT_EQ(queue.push(2), PushResult::kClosed);
+  closer.join();
 }
 
 TEST(RequestQueue, StatsCountAcceptedPushesOnly) {
