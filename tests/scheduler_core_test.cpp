@@ -199,6 +199,28 @@ TEST(SchedulerCore, RequestBecomingInfeasibleWhileWaitingIsRejectedAtFormation) 
   EXPECT_EQ(core.pending_count(), 0u);
 }
 
+TEST(SchedulerCore, PendingCapRejectsFeasibleArrivalWithQueueFull) {
+  RecordingSink sink;
+  SchedulerConfig config;
+  config.max_batch_size = 8;
+  config.max_inflight_batches = 1;
+  config.max_pending = 2;
+  SchedulerCore core(config, sink);
+
+  // Fill the only worker slot so subsequent arrivals must pend.
+  SchedulerConfig one = config;
+  one.max_batch_size = 1;
+  SchedulerCore blocked(one, sink);
+  ASSERT_EQ(blocked.on_arrival(req(1, kBase + 1h), kBase).dispatches.size(), 1u);
+  ASSERT_TRUE(blocked.on_arrival(req(2, kBase + 1h), kBase).dispatches.empty());
+  ASSERT_TRUE(blocked.on_arrival(req(3, kBase + 1h), kBase).dispatches.empty());
+  const auto step = blocked.on_arrival(req(4, kBase + 1h), kBase);
+  ASSERT_EQ(step.outcomes.size(), 1u);
+  EXPECT_EQ(step.outcomes[0].status, OutcomeStatus::kRejected);
+  EXPECT_EQ(step.outcomes[0].reject_reason, RejectReason::kQueueFull);
+  EXPECT_EQ(blocked.pending_count(), 2u);
+}
+
 // ---- cancellation ----
 
 TEST(SchedulerCore, CancelledArrivalNeverAdmitted) {

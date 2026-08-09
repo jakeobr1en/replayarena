@@ -32,6 +32,14 @@ struct SchedulerConfig {
 
   // Safety margin subtracted from deadlines in the early-dispatch trigger.
   Clock::Duration slack_margin{};
+
+  // Admission cap on the pending pool. A feasible arrival that finds
+  // max_pending requests already waiting is rejected with kQueueFull:
+  // backpressure, not buffering, because a backlog that cannot be served
+  // before its deadlines is a liability. Also bounds the cost of the
+  // sorted-vector bookkeeping (measured: an unbounded pool under flood
+  // turned batch formation into multi-megabyte memmoves).
+  std::size_t max_pending = 1024;
 };
 
 enum class OutcomeStatus : std::uint8_t { kOk, kCancelled, kRejected };
@@ -104,6 +112,9 @@ class SchedulerCore {
     } else if (infeasible(request, now)) {
       emit(RequestRejected{request.id, RejectReason::kDeadlineInfeasible});
       step.outcomes.push_back(rejected_outcome(request.id, RejectReason::kDeadlineInfeasible));
+    } else if (pending_.size() >= config_.max_pending) {
+      emit(RequestRejected{request.id, RejectReason::kQueueFull});
+      step.outcomes.push_back(rejected_outcome(request.id, RejectReason::kQueueFull));
     } else {
       admit(std::move(request), now);
     }
@@ -235,13 +246,15 @@ class SchedulerCore {
 
   // Takes up to max_batch_size feasible requests from the EDF front. Entries
   // observed cancelled or infeasible here get their terminal verdict now and
-  // never reach a worker.
+  // never reach a worker. Consumption is a contiguous prefix, erased in one
+  // range operation: per-element front erases are O(pending) memmoves each
+  // and were the measured bottleneck under backlog.
   void form_batch(Clock::TimePoint now, SchedulerStep& step) {
     std::vector<Request> members;
     std::vector<std::uint64_t> member_ids;
-    auto it = pending_.begin();
-    while (it != pending_.end() && members.size() < config_.max_batch_size) {
-      Request& request = it->request;
+    std::size_t consumed = 0;
+    while (consumed < pending_.size() && members.size() < config_.max_batch_size) {
+      Request& request = pending_[consumed].request;
       if (request.cancel_token != nullptr && request.cancel_token->cancelled()) {
         emit(RequestCancelled{request.id});
         step.outcomes.push_back(cancelled_outcome(request.id));
@@ -252,10 +265,11 @@ class SchedulerCore {
         member_ids.push_back(request.id);
         members.push_back(std::move(request));
       }
-      it = pending_.erase(it);
+      ++consumed;
     }
+    pending_.erase(pending_.begin(), pending_.begin() + static_cast<std::ptrdiff_t>(consumed));
     if (members.empty()) {
-      return; // everything at the front was cancelled or infeasible
+      return; // everything consumed was cancelled or infeasible
     }
     Batch batch{++batch_seq_, std::move(members)};
     emit(BatchFormed{batch.id, std::move(member_ids)});
