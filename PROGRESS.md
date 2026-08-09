@@ -17,11 +17,13 @@ Rules for this file:
   (`SteadyClock` production, `SimulatedClock` manual advance); canonical
   `CacheKey`; complete `ResponseCache` (issue #2 done): get/set/erase,
   per-entry TTL, and LRU eviction under a byte cap with deterministic
-  eviction order; 54 tests, all TTL/eviction behavior stepped on the
-  simulated clock with zero sleeps.
-- **Next issue up**: v0.2 remainder - per-client rate limiting (token
-  bucket on the injected Clock) and Prometheus metrics. Issue #3 is
-  complete; #4 (trace record/replay) after the v0.2 items.
+  eviction order; complete scheduler stack (issue #3 done): pure decision
+  core, threaded driver, worker pool, benchmarks; per-client token-bucket
+  rate limiting in front of the ingress queue (issue #15, PR open);
+  125 tests, all time-dependent behavior stepped on the simulated clock
+  with zero sleeps outside the two real-clock integration paths.
+- **Next issue up**: v0.2 remainder - Prometheus metrics (needs an issue
+  opened from SPEC 4.5). Then #4 (trace record/replay).
 
 ---
 
@@ -446,6 +448,54 @@ Rules for this file:
   gateway's service time.
 - Saturated closed-loop runs report queueing-inclusive latency; noted
   in output so nobody reads p50 as service latency.
+
+### 2026-08-09 - Issue #15: per-client rate limiting (SPEC 4.4)
+
+**Shipped**
+- `src/gateway/rate_limiter.h`: thread-safe token bucket per client id.
+  Buckets are born full (the initial burst is the point of a token
+  bucket). Refill is lazy - computed on access from the injected Clock,
+  no background thread - and pure integer arithmetic: whole tokens mint
+  by dividing elapsed time by the per-token period, and the sub-period
+  remainder stays encoded in the bucket's anchor time, so refill never
+  drifts and no float participates in a verdict (SPEC section 6 float
+  ban). Per-client overrides at construction; refund() for callers that
+  acquire a token but fail admission anyway.
+- Scheduler integration: `Config::rate_limit`
+  (optional `RateLimiter::Settings`), checked in submit() in front of
+  the ingress queue. Over-limit submissions return the new
+  `SubmitResult::kRateLimited` and never consume a queue slot or a
+  scheduling decision. Ingress kQueueFull after a successful acquire
+  refunds the token.
+- 16 new tests (125 total): exact-boundary minting (token at precisely
+  one period, not one tick before), remainder carry across odd-sized
+  steps, cap after long idle, no credit accrual while full, isolation,
+  overrides, refund semantics, a two-limiter identical-script
+  determinism check, a TSan-target stress test (8 threads racing a
+  clock-advancer with verdict conservation asserted), and 2 driver
+  integration tests.
+
+**Decisions**
+- Rate-limited submissions are pre-gateway rejections, same class as
+  ingress kQueueFull: they never reach the decision core, so they emit
+  no scheduler event. Events are produced only by the decision thread
+  with its tick sequence; emitting from submit() threads would break
+  that contract. RejectReason::kRateLimited stays reserved for any
+  in-core use the trace design (#4) may find.
+- Full buckets accrue no credit: while tokens == capacity the anchor
+  tracks now. Otherwise a long-idle client would bank an unbounded
+  burst, which defeats the limiter. Pinned by test, since this is the
+  kind of off-by-a-period logic a TSan run says nothing about.
+- Refund on failed admission: tokens meter admitted work, not attempts,
+  so backpressure must not double-charge a client. Unit-tested at the
+  limiter; the queue-full race is not deterministically reachable in a
+  driver integration test, so the wiring is covered by inspection plus
+  the unit tests.
+- refill_period zero means "always full" (client unlimited) - a useful
+  per-client override escape hatch and it keeps the division guarded.
+
+**Dead ends**
+- None over the 30-minute bar this session.
 
 ---
 
