@@ -272,6 +272,57 @@ TEST(Scheduler, DestructorAloneShutsDownCleanly) {
   ASSERT_EQ(all.size(), 1u);
 }
 
+// Rate limiting sits in front of the ingress queue: over-limit submissions
+// fail fast, never enter the gateway, and therefore produce no outcome.
+// Bucket mechanics are pinned in rate_limiter_test; this is the wiring.
+TEST(Scheduler, RateLimitedSubmitFailsFastWithoutEnteringTheGateway) {
+  SimulatedClock clock;
+  MockBackend backend(42);
+  NullEventSink sink;
+  Outcomes outcomes;
+  Scheduler::Config config;
+  config.rate_limit = RateLimiter::Settings{RateLimitConfig{2, 1h}, {}};
+  Scheduler scheduler(config, clock, backend, sink,
+                      [&outcomes](RequestOutcome outcome) { outcomes.add(std::move(outcome)); });
+
+  // req() maps id % 4 to the client id, so 1, 5, 9 are all client-1.
+  ASSERT_EQ(scheduler.submit(req(1, clock.now() + 1h)), SubmitResult::kAccepted);
+  ASSERT_EQ(scheduler.submit(req(5, clock.now() + 1h)), SubmitResult::kAccepted);
+  EXPECT_EQ(scheduler.submit(req(9, clock.now() + 1h)), SubmitResult::kRateLimited);
+  // A different client has its own untouched bucket.
+  EXPECT_EQ(scheduler.submit(req(2, clock.now() + 1h)), SubmitResult::kAccepted);
+
+  ASSERT_TRUE(outcomes.wait_for(3));
+  scheduler.shutdown();
+
+  const auto all = outcomes.snapshot();
+  ASSERT_EQ(all.size(), 3u); // the rate-limited request produced no outcome
+  EXPECT_FALSE(all.contains(9));
+  for (const auto& [id, outcome] : all) {
+    EXPECT_EQ(outcome.status, OutcomeStatus::kOk) << "request " << id;
+  }
+}
+
+TEST(Scheduler, RateLimitRefillsOnTheInjectedClock) {
+  SimulatedClock clock;
+  MockBackend backend(42);
+  NullEventSink sink;
+  Outcomes outcomes;
+  Scheduler::Config config;
+  config.rate_limit = RateLimiter::Settings{RateLimitConfig{1, 1s}, {}};
+  Scheduler scheduler(config, clock, backend, sink,
+                      [&outcomes](RequestOutcome outcome) { outcomes.add(std::move(outcome)); });
+
+  ASSERT_EQ(scheduler.submit(req(1, clock.now() + 1h)), SubmitResult::kAccepted);
+  EXPECT_EQ(scheduler.submit(req(5, clock.now() + 1h)), SubmitResult::kRateLimited);
+  clock.advance(1s); // mints exactly one token for client-1
+  EXPECT_EQ(scheduler.submit(req(9, clock.now() + 1h)), SubmitResult::kAccepted);
+
+  ASSERT_TRUE(outcomes.wait_for(2));
+  scheduler.shutdown();
+  EXPECT_EQ(outcomes.snapshot().size(), 2u);
+}
+
 // The one real-time test: max_wait batching with SteadyClock. Assertions are
 // deliberately robust to CI timing noise: what must hold is conservation and
 // that batching happened at all, not exact batch counts.
