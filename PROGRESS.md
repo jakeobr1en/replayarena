@@ -20,9 +20,9 @@ Rules for this file:
   eviction order; 54 tests, all TTL/eviction behavior stepped on the
   simulated clock with zero sleeps.
 - **Next issue up**: [#3](https://github.com/jakeobr1en/replayarena/issues/3)
-  part 3: the threaded driver (ingress wiring, scheduler thread, worker
-  pool) and then the benchmarks. Parts 1 (interfaces + mock backend) and
-  2 (pure scheduler core) are done.
+  final part: the two benchmarks (scheduler vs one-at-a-time baseline;
+  decision-thread throughput ceiling). The gateway itself is functional
+  end to end: submit() -> queue -> core -> workers -> outcomes.
 
 ---
 
@@ -339,6 +339,57 @@ Rules for this file:
 - None over the 30-minute bar; two test-config mistakes (relying on
   batch accumulation while max_wait defaulted to zero, i.e.
   dispatch-immediately) were caught by the first local run.
+
+### 2026-08-09 - Issue #3 part 3: worker pool and threaded driver
+
+**Shipped**
+- RequestQueue gained indefinite push()/pop() overloads (block until
+  space/item or close) for producers whose items must never be dropped -
+  worker completions - and for the scheduler thread's idle wait.
+- SchedulerCore gained shutdown semantics: begin_shutdown() rejects all
+  pending (EDF order, kShutdown) and blocks future dispatch; arrivals
+  during shutdown are rejected on sight; shutdown_complete() lets the
+  driver wait out in-flight batches. Shutdown is a decision, so it lives
+  in the core, not the driver.
+- `src/gateway/worker_pool.h`: fixed-size, condition-variable driven, no
+  busy-wait. Workers execute batches synchronously and hand results to a
+  callback; they decide nothing.
+- `src/gateway/scheduler.h`: the threaded driver. Every input converges
+  on ONE bounded MPSC queue (issue #1's, via a variant element type):
+  submissions from any thread, completions from workers, the shutdown
+  command. A single scheduler thread drains it, feeds the pure core, and
+  executes what the core returns. Timer waits use core.next_wakeup() as
+  the pop deadline, so even wake-up timing is the core's decision.
+  submit() is non-blocking with kAccepted/kQueueFull/kShutdown;
+  kAccepted guarantees exactly one outcome.
+- Shutdown protocol (the part that took real design care): refuse new
+  submissions -> core rejects pending -> wait for in-flight batches ->
+  close queue -> drain leftovers (racing submissions get kShutdown
+  outcomes via the core). Completions can never race the queue close
+  because close happens only after in-flight hits zero.
+- 19 new tests (106 total): queue overload semantics, core shutdown
+  behavior, worker pool lifecycle, and 8 driver integration tests -
+  4-thread submission storm with exactly-once outcome conservation,
+  cancellation race legality, shutdown-mid-flight conservation, and one
+  real-clock test proving max_wait batching actually batches (with
+  CI-noise-tolerant assertions). Threaded suites repeated 20x locally
+  clean; TSan verdict comes from CI.
+
+**Decisions**
+- SimulatedClock and real condition-variable waits do not mix: a driver
+  blocking on a real cv cannot be woken by simulated time. Resolution:
+  integration tests use max_wait=0 configs (no time-triggered paths) on
+  SimulatedClock, time-triggered paths are pinned in the pure core tests,
+  and exactly one real-SteadyClock integration test covers max_wait
+  batching end to end. This is why the core/driver split exists.
+- The pending pool inside the core is unbounded; ingress backpressure
+  bounds admission upstream, but a slow backend with a fast scheduler
+  could still grow pending. Known gap, documented; candidate fix is a
+  pending cap wired to kQueueFull rejection inside the core. Deferred
+  until metrics (v0.2) can show whether it matters.
+
+**Dead ends**
+- None over the 30-minute bar this session.
 
 ---
 
