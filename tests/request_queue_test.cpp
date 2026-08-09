@@ -132,6 +132,23 @@ TEST(RequestQueue, MoveOnlyPayload) {
   EXPECT_EQ(**out, 42);
 }
 
+TEST(RequestQueue, TryPushIfBelowRespectsOccupancyLimit) {
+  RequestQueue<int> queue(4); // physical capacity 4, data-plane limit 2
+  EXPECT_EQ(queue.try_push_if_below(1, 2), PushResult::kOk);
+  EXPECT_EQ(queue.try_push_if_below(2, 2), PushResult::kOk);
+  EXPECT_EQ(queue.try_push_if_below(3, 2), PushResult::kQueueFull);
+  // Reserved slots remain available to unrestricted producers.
+  EXPECT_EQ(queue.try_push(3), PushResult::kOk);
+  EXPECT_EQ(queue.try_push(4), PushResult::kOk);
+  EXPECT_EQ(queue.try_push(5), PushResult::kQueueFull);
+}
+
+TEST(RequestQueue, TryPushIfBelowOnClosedQueueReturnsClosed) {
+  RequestQueue<int> queue(2);
+  queue.close();
+  EXPECT_EQ(queue.try_push_if_below(1, 1), PushResult::kClosed);
+}
+
 TEST(RequestQueue, IndefinitePopReturnsItemPushedLater) {
   RequestQueue<int> queue(1);
   std::thread producer([&queue] {

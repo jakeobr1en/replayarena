@@ -19,10 +19,9 @@ Rules for this file:
   per-entry TTL, and LRU eviction under a byte cap with deterministic
   eviction order; 54 tests, all TTL/eviction behavior stepped on the
   simulated clock with zero sleeps.
-- **Next issue up**: [#3](https://github.com/jakeobr1en/replayarena/issues/3)
-  final part: the two benchmarks (scheduler vs one-at-a-time baseline;
-  decision-thread throughput ceiling). The gateway itself is functional
-  end to end: submit() -> queue -> core -> workers -> outcomes.
+- **Next issue up**: v0.2 remainder - per-client rate limiting (token
+  bucket on the injected Clock) and Prometheus metrics. Issue #3 is
+  complete; #4 (trace record/replay) after the v0.2 items.
 
 ---
 
@@ -391,6 +390,63 @@ Rules for this file:
 **Dead ends**
 - None over the 30-minute bar this session.
 
+### 2026-08-09 - Issue #3 finished: benchmarks, and the bug they caught
+
+**Shipped**
+- bench/scheduler_bench.cpp: hand-rolled harness (a benchmark dep was
+  not justified for sorted-vector percentiles). Scenarios: 1-at-a-time
+  baseline, full driver on the same workload, driver ceiling with a
+  zero-latency backend, pure-core ceiling. Lives outside src/ because
+  measurement legitimately reads the wall clock.
+- Reserved control-plane headroom in the ingress queue
+  (try_push_if_below): physical capacity = queue_capacity +
+  worker_count + 1; submissions capped below the reservation so worker
+  completions and the shutdown command can never be crowded out by a
+  submission flood.
+- Pending-pool admission cap (max_pending, default 1024): a feasible
+  arrival finding a full pool is rejected kQueueFull. Backpressure, not
+  buffering: a backlog that cannot be served before its deadlines is a
+  liability.
+- Batch formation now consumes a contiguous prefix and erases it with
+  one range erase instead of per-element front erases.
+
+**The dead end that earned its keep (the writing material)**
+- First benchmark run: driver "ceiling" of 3,377 req/s with a p50 of
+  42.8 SECONDS against a zero-latency backend, while the pure core did
+  8.2M req/s. Two hypotheses, one wrong: (1) spinning submitters
+  outracing workers' blocked push for freed queue slots - plausible,
+  principled fix (reservation), measured result: no change. (2) Worked
+  the arithmetic instead: ~4.8ms per batch matches a multi-megabyte
+  memmove. Under flood the unbounded pending pool grew to ~190k
+  entries (~23MB), and form_batch erased the vector front one element
+  at a time - eight full-tail memmoves per batch. The "unbounded
+  pending pool" gap documented two PRs earlier was not theoretical.
+  Fix: admission cap + range erase. Result: 3,340 -> 2,400,000+ req/s
+  (719x), p50 42.8s -> 0.09ms. The wrong hypothesis was kept anyway:
+  the reservation is correct hardening for FIFO crowd-out regardless.
+
+**Measured numbers (Apple M4 Pro, macOS 26.5, Apple clang 17, -O3,
+2 runs, values stable within ~20%)**
+- Baseline 1-at-a-time, 2ms-per-call backend: 343 req/s, p50 3.0ms
+  (sleep overshoot included).
+- Scheduler, same backend: 2 workers x batch 8: 10,375 req/s, p50
+  9.2ms; 4 workers x batch 8: 20,498 req/s, p50 6.4ms. 30-60x the
+  baseline; mean batch 8.00.
+- Driver end-to-end ceiling (zero-latency backend): ~2.4M req/s,
+  p50 0.09ms, mean batch 7.99.
+- Pure core ceiling (batch=1, worst case decisions/request): ~8.1M
+  req/s.
+- The interviewer answer, prepared: the single decision thread
+  sustains ~2.4M requests/sec end to end; a werewolf match generates
+  tens of requests per second. Five orders of magnitude of headroom.
+
+**Decisions**
+- Bench latency measures accepted -> outcome, not first-attempt ->
+  outcome: client backpressure wait is the client's cost, not the
+  gateway's service time.
+- Saturated closed-loop runs report queueing-inclusive latency; noted
+  in output so nobody reads p50 as service latency.
+
 ---
 
 ## Insights (one-liners worth expanding into posts)
@@ -412,3 +468,9 @@ Rules for this file:
   a shared_mutex, two atomics, and a lock-upgrade race.
 - A scheduler you can unit-test to the exact event stream is a scheduler
   you can replay: purity is not a style choice, it is the feature.
+- The first benchmark of any new system is a bug report, not a number.
+- A plausible fix that measures as no change is a hypothesis funeral;
+  hold it, do the arithmetic, find the real one - then keep the good
+  hardening anyway.
+- An unbounded buffer is not generosity, it is deferred latency: cap it
+  and let backpressure tell the truth.

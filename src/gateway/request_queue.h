@@ -76,6 +76,26 @@ class RequestQueue {
     return PushResult::kOk;
   }
 
+  // Non-blocking, with a caller-imposed occupancy ceiling below the
+  // physical capacity. Fails with kQueueFull once count reaches
+  // occupancy_limit, leaving the remaining slots reserved for other
+  // producer classes - control messages that must never be crowded out by a
+  // data-plane flood. (A blocked push() waiting on not_full can always be
+  // outraced by a spinning try_push() for a freed slot; reservation is the
+  // structural fix, not notify ordering.)
+  PushResult try_push_if_below(T value, std::size_t occupancy_limit,
+                               CancelTokenPtr token = nullptr) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (closed_) {
+      return PushResult::kClosed;
+    }
+    if (count_ >= occupancy_limit || count_ == capacity_) {
+      return PushResult::kQueueFull;
+    }
+    emplace_locked(std::move(value), std::move(token));
+    return PushResult::kOk;
+  }
+
   // Blocks until a slot frees or the queue closes (no deadline). For
   // producers whose items must not be dropped, e.g. worker completions.
   PushResult push(T value, CancelTokenPtr token = nullptr) {

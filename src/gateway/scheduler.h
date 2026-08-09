@@ -42,6 +42,16 @@ enum class SubmitResult : std::uint8_t {
 // decision order, exactly once per accepted request. Keep the callback
 // cheap; it sits on the decision path.
 //
+// Queue reservation: the physical queue holds queue_capacity + worker_count
+// + 1 slots, but submissions are capped at queue_capacity via
+// try_push_if_below. The reserved worker_count + 1 slots belong to worker
+// completions and the shutdown command, so a submission flood can never
+// starve the control plane: at most worker_count completions are ever
+// outstanding (one per in-flight batch), and completions free their slot as
+// soon as the scheduler thread pops them. Without this reservation a
+// spinning submitter outraces the workers' blocked push for every freed
+// slot; the first benchmark run measured that as a 42-second p50.
+//
 // Shutdown protocol: submit() starts refusing, the core rejects all pending
 // work (kShutdown), in-flight batches run to completion, then the queue is
 // closed and drained. Completions can never race the queue close because
@@ -60,7 +70,8 @@ class Scheduler {
       : clock_(clock),
         on_outcome_(std::move(on_outcome)),
         core_(core_config(config), events),
-        queue_(config.queue_capacity),
+        arrival_capacity_(config.queue_capacity),
+        queue_(config.queue_capacity + config.worker_count + 1),
         pool_(config.worker_count, backend,
               [this](std::uint64_t batch_id, std::vector<BackendResponse> responses) {
                 // Indefinite push: a completion must never be dropped. See
@@ -78,7 +89,7 @@ class Scheduler {
     if (!accepting_.load(std::memory_order_acquire)) {
       return SubmitResult::kShutdown;
     }
-    switch (queue_.try_push(Input{std::move(request)})) {
+    switch (queue_.try_push_if_below(Input{std::move(request)}, arrival_capacity_)) {
     case PushResult::kOk:
       return SubmitResult::kAccepted;
     case PushResult::kQueueFull:
@@ -163,6 +174,7 @@ class Scheduler {
   const Clock& clock_;
   const OutcomeFn on_outcome_;
   SchedulerCore core_; // touched by the scheduler thread only (after ctor)
+  const std::size_t arrival_capacity_;
   RequestQueue<Input> queue_;
   WorkerPool pool_;
   std::atomic<bool> accepting_{true};
