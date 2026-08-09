@@ -2,6 +2,7 @@
 
 #include "gateway/backend.h"
 #include "gateway/clock.h"
+#include "gateway/rate_limiter.h"
 #include "gateway/request.h"
 #include "gateway/request_queue.h"
 #include "gateway/scheduler_core.h"
@@ -22,9 +23,10 @@
 namespace replayarena {
 
 enum class SubmitResult : std::uint8_t {
-  kAccepted,  // a terminal RequestOutcome will follow, exactly once
-  kQueueFull, // ingress backpressure; the request never entered the gateway
-  kShutdown,  // gateway is shutting down; the request never entered
+  kAccepted,    // a terminal RequestOutcome will follow, exactly once
+  kQueueFull,   // ingress backpressure; the request never entered the gateway
+  kRateLimited, // over the client's token bucket; the request never entered
+  kShutdown,    // gateway is shutting down; the request never entered
 };
 
 // The threaded driver around SchedulerCore (issue #3).
@@ -52,6 +54,12 @@ enum class SubmitResult : std::uint8_t {
 // spinning submitter outraces the workers' blocked push for every freed
 // slot; the first benchmark run measured that as a 42-second p50.
 //
+// Rate limiting: when Config::rate_limit is engaged, submit() charges the
+// client's token bucket before touching the queue, so an over-limit
+// submission fails fast with kRateLimited and never consumes a queue slot
+// or a scheduling decision (SPEC 4.4). If the queue then refuses an
+// admitted request, its token is refunded.
+//
 // Shutdown protocol: submit() starts refusing, the core rejects all pending
 // work (kShutdown), in-flight batches run to completion, then the queue is
 // closed and drained. Completions can never race the queue close because
@@ -62,6 +70,12 @@ class Scheduler {
     SchedulerConfig core; // max_inflight_batches is overridden with worker_count
     std::size_t worker_count = 2;
     std::size_t queue_capacity = 64;
+
+    // Per-client rate limiting in front of the ingress queue (SPEC 4.4).
+    // nullopt disables it. Rate-limited submissions never enter the queue,
+    // so like ingress kQueueFull they are pre-gateway rejections and do
+    // not appear in the decision-event stream.
+    std::optional<RateLimiter::Settings> rate_limit;
   };
   using OutcomeFn = std::function<void(RequestOutcome)>;
 
@@ -78,7 +92,14 @@ class Scheduler {
                 // the shutdown protocol above for why this cannot race close.
                 (void)queue_.push(Input{BatchResult{batch_id, std::move(responses)}});
               }),
-        thread_([this] { run(); }) {}
+        thread_([this] { run(); }) {
+    // Emplaced here rather than in the init list because RateLimiter is not
+    // movable; safe because only submit() callers touch it, and they cannot
+    // exist before construction completes.
+    if (config.rate_limit.has_value()) {
+      limiter_.emplace(clock, *config.rate_limit);
+    }
+  }
 
   Scheduler(const Scheduler&) = delete;
   Scheduler& operator=(const Scheduler&) = delete;
@@ -89,12 +110,22 @@ class Scheduler {
     if (!accepting_.load(std::memory_order_acquire)) {
       return SubmitResult::kShutdown;
     }
+    std::string limited_client; // survives the move below, for refunds
+    if (limiter_.has_value()) {
+      if (!limiter_->try_acquire(request.client_id)) {
+        return SubmitResult::kRateLimited;
+      }
+      limited_client = request.client_id;
+    }
     switch (queue_.try_push_if_below(Input{std::move(request)}, arrival_capacity_)) {
     case PushResult::kOk:
       return SubmitResult::kAccepted;
     case PushResult::kQueueFull:
+      // Tokens meter admitted work; backpressure must not double-charge.
+      refund_if_limited(limited_client);
       return SubmitResult::kQueueFull;
     default:
+      refund_if_limited(limited_client);
       return SubmitResult::kShutdown;
     }
   }
@@ -125,6 +156,12 @@ class Scheduler {
     SchedulerConfig core = config.core;
     core.max_inflight_batches = config.worker_count;
     return core;
+  }
+
+  void refund_if_limited(const std::string& client_id) {
+    if (limiter_.has_value()) {
+      limiter_->refund(client_id);
+    }
   }
 
   void run() {
@@ -175,6 +212,7 @@ class Scheduler {
   const OutcomeFn on_outcome_;
   SchedulerCore core_; // touched by the scheduler thread only (after ctor)
   const std::size_t arrival_capacity_;
+  std::optional<RateLimiter> limiter_; // engaged iff Config::rate_limit was
   RequestQueue<Input> queue_;
   WorkerPool pool_;
   std::atomic<bool> accepting_{true};
