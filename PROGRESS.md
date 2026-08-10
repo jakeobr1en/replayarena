@@ -28,13 +28,15 @@ Rules for this file:
   Ollama backend adapter with minimal JSON helpers (issue #24, merged);
   arena seed derivation and portable seeded role assignment (issue #5
   part 1, merged); pure werewolf game state machine with exact event
-  streams (issue #5 part 2, PR open); 245 tests plus the fixture replay
-  gate, all time-dependent behavior stepped on the simulated clock with
-  zero sleeps outside the real-clock integration and I/O paths.
+  streams (issue #5 part 2, merged); agent layer - per-role prompt
+  templates, response parser, retry-then-default fallback policy (issue
+  #5 part 3, PR open); 268 tests plus the fixture replay gate, all
+  time-dependent behavior stepped on the simulated clock with zero
+  sleeps outside the real-clock integration and I/O paths.
 - **Next issue up**: issue #5 (werewolf arena, v0.4), five PRs planned
-  on the issue: seeds+roles (merged), game state machine (PR open),
-  agents, match runner, spectator CLI + verify. Then the manual
-  real-Ollama match demo.
+  on the issue: seeds+roles (merged), game state machine (merged),
+  agents (PR open), match runner, spectator CLI + verify. Then the
+  manual real-Ollama match demo.
 
 ---
 
@@ -937,6 +939,65 @@ worth the writing material)**
   values regardless of how many ties earlier rounds had - and
   below(bound <= 1) consuming no draw (part 1) is what keeps forced
   choices from shifting the streams.
+
+**Dead ends**
+- None over the 30-minute bar this session.
+
+### 2026-08-10 - Issue #5 part 3: the agent layer
+
+**Shipped**
+- Part 2 (game state machine) merged after a fully green CI run.
+- `src/arena/agent_prompts.h`: prompt templates as pure functions of
+  (game state, query, attempt). Canonical player names ("player<id>",
+  doubling as gateway client ids in part 4), per-viewer transcript
+  rendering (wolf votes shown only to wolves, seer verdicts only to the
+  inspecting seer, roles only to their owner plus pack identities to
+  wolves, death lines never reveal roles), and per-query instructions
+  with the legal-choice list spelled out. Retry prompts append a suffix
+  carrying the attempt number.
+- `src/arena/agent_parser.h`: response parsing and the fallback policy.
+  A target reply is valid iff it names exactly one distinct player
+  (whole-word token match, ASCII case-insensitive, canonical names
+  only - no leading zeros, no bare numbers) and that player is legal;
+  statement replies are trimmed verbatim text, empty is malformed.
+  default_answer() after max_attempts (FallbackPolicy, default 3):
+  lowest-numbered legal target, or a fixed "(stays silent)" marker for
+  statements. players_mentioned() extracted as its own function after
+  clang-tidy flagged parse_answer over the cognitive-complexity
+  threshold.
+- 23 tests (268 total plus the fixture gate): exact prompt bytes for
+  all four query kinds (the Prometheus-exposition reasoning: prompts
+  are recorded request bytes, so drift is replay divergence, not a
+  nit), visibility filtering asserted per role, every malformed-reply
+  class from the issue's test plan (empty, garbage, out-of-roster name,
+  dead/self target, multi-name injection shape, substring/boundary
+  traps, overflow-length ids), prompt determinism across identical
+  games, and a full match driven on default answers alone proving the
+  worst-case model still completes a match.
+
+**Decisions**
+- Retry prompts differ per attempt BY DESIGN, not cosmetics: the
+  gateway caches responses keyed on (model, prompt, params), so
+  resending the identical prompt after a malformed reply would fetch
+  the identical malformed completion from cache forever. The attempt
+  number in the suffix makes every attempt a distinct cache key. Pinned
+  by test as prompt == original + known suffix.
+- Naming several players is malformed rather than first-name-wins: day
+  statements quote other agents verbatim, so a reply that lists names
+  is exactly the shape prompt injection produces; guessing which name
+  was meant would convert injected text into legal votes. The parser
+  refuses and the retry/default path handles it.
+- Information hiding lives in the prompt layer, not the game: the
+  transcript stays omniscient (the audit record), and render_event_for
+  filters per viewer. The spectator (part 5) will apply the same filter
+  idea for human viewers.
+- Fallback defaults consume zero seed draws (lowest legal target, fixed
+  silence marker): a rule fed by model misbehavior must not shift any
+  RNG stream, or two runs differing only in how often a model babbled
+  would diverge in unrelated tie-breaks.
+- The clang-tidy naming warnings (camelBack functions) conflict with
+  the codebase's established snake_case free functions and are
+  warnings-only in CI; consistency with the existing code wins.
 
 **Dead ends**
 - None over the 30-minute bar this session.
