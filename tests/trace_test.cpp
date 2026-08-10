@@ -55,6 +55,7 @@ std::vector<TraceRecord> test_records() {
       TraceOutcome{{9, OutcomeStatus::kRejected, "", RejectReason::kDeadlineInfeasible}});
   records.emplace_back(TraceEvent{{7, RequestCancelled{11}}});
   records.emplace_back(TraceShutdownInput{});
+  records.emplace_back(TraceAnnotation{"note-key", std::string("opaque\0value", 12)});
   return records;
 }
 

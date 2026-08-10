@@ -45,6 +45,14 @@ class TraceRecorder final : public SchedulerEventSink {
     }
   }
 
+  // Layered metadata (e.g. the arena's match config). Callers that own
+  // the recorder call this BEFORE handing it to the Scheduler: once the
+  // scheduler thread runs, the single-thread contract makes the stream
+  // theirs alone.
+  void record_annotation(std::string key, std::string value) {
+    writer_.write(TraceRecord{TraceAnnotation{std::move(key), std::move(value)}});
+  }
+
   void record_arrival(const Request& request, Clock::TimePoint now) {
     writer_.write(TraceRecord{TraceArrival{request.id, request.client_id, request.model,
                                            request.prompt, request.deadline, now}});
