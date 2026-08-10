@@ -26,10 +26,10 @@ Rules for this file:
   145 tests, all time-dependent behavior stepped on the simulated clock
   with zero sleeps outside the real-clock integration paths.
 - **v0.2.0 tagged and released** (scheduler, rate limiting, metrics).
-- **Next issue up**: issue #4 in three PRs - trace format (PR open),
-  recording integration in the driver (with overhead benchmark), replay
-  harness with divergence reporting and a CI fixture replay. Ollama
-  adapter follows as its own issue.
+- **Next issue up**: issue #4 in three PRs - trace format (merged),
+  recording integration in the driver (PR open), replay harness with
+  divergence reporting and a CI fixture replay. Ollama adapter follows
+  as its own issue.
 
 ---
 
@@ -653,6 +653,44 @@ Rules for this file:
 - On-disk enum tags and record kinds are fixed constants, decoupled from
   std::variant order and enum declaration order, so refactors cannot
   silently change the format.
+
+**Dead ends**
+- None over the 30-minute bar this session.
+
+### 2026-08-09 - Issue #4 part 2: recording live runs
+
+**Shipped**
+- Part 1 (trace format) merged after a fully green CI run.
+- `src/gateway/trace_recorder.h`: TraceRecorder implements the event
+  sink and exposes record_* hooks. The Scheduler takes an optional
+  recorder, records every core input just before the core consumes it
+  and every outcome as delivered, and rewires the core's sink through
+  the recorder (forwarding to the user's sink). All writes happen on
+  the scheduler thread in processing order - no locking, and the trace
+  is in exactly the order replay will re-feed.
+- Scheduler::effective_core_config() made public: trace headers must
+  snapshot the config the core actually runs with (max_inflight
+  overridden with worker_count), not the requested one.
+- 3 tests (163 total), the load-bearing one being
+  IdenticalRunsProduceIdenticalTraceBytes: two identical sequential
+  workloads record byte-identical traces. That is the property part 3's
+  replay stands on.
+- Recording overhead measured (M4 Pro, -O3, 3 runs, memory-backed
+  stream): the zero-latency ceiling drops from 2.8-4.3M req/s to a
+  consistent 1.3-1.4M req/s - about half the saturated ceiling, ~0.45us
+  and ~175 bytes per request (35 MB per 200k requests). At realistic
+  request rates the cost is negligible; the ceiling number is the
+  honest worst case.
+
+**Decisions**
+- The recorder is wired as the core's sink with a forward pointer to
+  the user's sink, set by the driver before the scheduler thread
+  starts. Alternative rejected: making callers pass the recorder as
+  the events argument themselves - forgetting would silently record a
+  trace with no events, a footgun the constructor wiring eliminates.
+- Inputs are recorded before the core consumes them, outcomes as
+  delivered, so record order equals processing order by construction
+  rather than by sorting after the fact.
 
 **Dead ends**
 - None over the 30-minute bar this session.
