@@ -40,6 +40,11 @@ struct SchedulerConfig {
   // sorted-vector bookkeeping (measured: an unbounded pool under flood
   // turned batch formation into multi-megabyte memmoves).
   std::size_t max_pending = 1024;
+
+  // Equality is load-bearing for traces (issue #4): a trace header carries
+  // the config snapshot, and replay must prove it reconstructed the same
+  // configuration it recorded.
+  friend bool operator==(const SchedulerConfig&, const SchedulerConfig&) = default;
 };
 
 enum class OutcomeStatus : std::uint8_t { kOk, kCancelled, kRejected };

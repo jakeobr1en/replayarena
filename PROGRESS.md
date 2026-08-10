@@ -25,9 +25,11 @@ Rules for this file:
   and the /metrics HTTP endpoint on cpp-httplib (part 3 PR open);
   145 tests, all time-dependent behavior stepped on the simulated clock
   with zero sleeps outside the real-clock integration paths.
-- **Next issue up**: once #17 part 3 merges, v0.2 scope (SPEC 4.3, 4.4,
-  4.5) is complete - tag v0.2.0. Then issue #4: trace recorder and
-  deterministic replay, the feature the project is named for.
+- **v0.2.0 tagged and released** (scheduler, rate limiting, metrics).
+- **Next issue up**: issue #4 in three PRs - trace format (PR open),
+  recording integration in the driver (with overhead benchmark), replay
+  harness with divergence reporting and a CI fixture replay. Ollama
+  adapter follows as its own issue.
 
 ---
 
@@ -610,6 +612,47 @@ Rules for this file:
   registry mutex story, let alone touch scheduling.
 - Loopback tests bind port 0 (OS-assigned) so parallel ctest runs and
   CI containers cannot collide on a fixed port.
+
+**Dead ends**
+- None over the 30-minute bar this session.
+
+### 2026-08-09 - v0.2.0 released; issue #4 part 1: trace format
+
+**Shipped**
+- Issue #17 part 3 merged (fully green CI, including cpp-httplib's first
+  run under TSan - zero reports); v0.2.0 tagged and released.
+- Issue #4 plan posted on the issue: replay drives the pure
+  SchedulerCore with recorded inputs (the core/driver split exists for
+  this seam); three PRs - format, recording integration, replay harness.
+- `src/gateway/trace.h` + `trace_file.h`: record model (header with
+  version/seed/git-hash/config snapshot; arrival/completion/time/
+  shutdown inputs with their timestamps; events; outcomes) and a
+  canonical binary codec - little-endian via explicit shifts,
+  length-prefixed strings, i64 nanosecond timestamps, fixed on-disk enum
+  tags. Append-only framed container streamable to any ostream;
+  bounds-checked reader with corruption as a verdict distinct from
+  mismatch. SchedulerConfig gained defaulted equality (trace headers
+  need config snapshot comparison).
+- 15 tests (160 total), including a truncation sweep that cuts the trace
+  at every byte offset.
+
+**Decisions**
+- Truncation at an exact frame boundary reads as a shorter valid trace,
+  accepted on purpose: any length-framed append-only format has this
+  property, and a trailer marker would break crash-tolerant streaming
+  (a crashed recorder can never write one). Semantic completeness -
+  shutdown present, every accepted request carrying an outcome - belongs
+  to the replay harness (part 3). Documented in trace_file.h and pinned
+  by the truncation-sweep test, which distinguishes boundary cuts from
+  mid-frame cuts.
+- Cancel tokens are runtime state, not data: TraceArrival records no
+  token. How cancellation observations replay (pre-cancelling tokens for
+  requests whose recorded stream shows a RequestCancelled event, or
+  promoting cancellation to an explicit core input) is a part-3
+  decision, noted in trace.h.
+- On-disk enum tags and record kinds are fixed constants, decoupled from
+  std::variant order and enum declaration order, so refactors cannot
+  silently change the format.
 
 **Dead ends**
 - None over the 30-minute bar this session.
