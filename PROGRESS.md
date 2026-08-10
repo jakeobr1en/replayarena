@@ -26,10 +26,11 @@ Rules for this file:
   145 tests, all time-dependent behavior stepped on the simulated clock
   with zero sleeps outside the real-clock integration paths.
 - **v0.2.0 tagged and released** (scheduler, rate limiting, metrics).
-- **Next issue up**: issue #4 in three PRs - trace format (merged),
-  recording integration in the driver (PR open), replay harness with
-  divergence reporting and a CI fixture replay. Ollama adapter follows
-  as its own issue.
+- **Next issue up**: issue #4 - trace format (merged), recording
+  integration (merged), replay harness with divergence reporting
+  (PR open as part 3a). Remaining: part 3b - replay CLI (exit codes
+  0/1/2), committed fixture trace, CI replay gate. Then the Ollama
+  adapter as its own issue.
 
 ---
 
@@ -691,6 +692,47 @@ Rules for this file:
 - Inputs are recorded before the core consumes them, outcomes as
   delivered, so record order equals processing order by construction
   rather than by sorting after the fact.
+
+**Dead ends**
+- None over the 30-minute bar this session.
+
+### 2026-08-09 - Issue #4 part 3a: replay works; the project's claim holds
+
+**Shipped**
+- Part 2 (recording) merged after a fully green CI run.
+- `src/gateway/replay.h`: replay_trace() rebuilds a SchedulerCore from
+  the header's config snapshot, feeds it the recorded inputs, and
+  compares emitted events and outcomes record-by-record. Verdicts are
+  disjoint (kClean / kDivergence / kCorrupt); a divergence carries the
+  record index, recorded tick, component, rendered expected/actual,
+  SHA-256 fingerprints of both canonical encodings, and the trailing
+  window of matched records.
+- `src/gateway/sha256.h`: hand-rolled FIPS 180-4, tested against
+  standard vectors including both padding boundaries. In-tree because a
+  crypto dependency for one digest fails the SPEC section 7 bar.
+- 16 tests (179 total): recorded driver runs replay clean 10x; runs
+  with cancellations replay clean (including a racy mid-flight
+  cancellation run); corruption reports as corruption; all four
+  fault-injection acceptance cases produce the right component, tick,
+  and differing hashes; first-mismatch semantics pinned exactly.
+
+**Decisions**
+- Cancellation replay: a recorded RequestCancelled event pins which
+  input's processing observed the cancel; replay reconstructs a token
+  per arrival and cancels it just before feeding that input. No new
+  record kind and no core changes needed - the decision stream already
+  contains the information. Promoting cancellation to an explicit core
+  input remains an option if in-flight cancellation (v0.3+) needs it.
+- Fault-injection tests run on a synthesized core-driven trace (helper
+  writes records exactly as the driver does) because a deterministic
+  3-member batch is trivial with direct core control and impossible to
+  arrange race-free through the threaded driver. The driver path is
+  covered by the record-and-replay-clean tests; the synthesized path
+  also proves replay works on traces the driver did not produce.
+- The racy-cancellation test asserts a meta-property: the recording of
+  a racy run is timing-dependent, but replaying whatever got recorded
+  must be clean regardless of which way the race went. That is the
+  determinism claim in its strongest form.
 
 **Dead ends**
 - None over the 30-minute bar this session.
