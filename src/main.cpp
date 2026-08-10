@@ -1,3 +1,4 @@
+#include "arena/match_replay.h"
 #include "gateway/clock.h"
 #include "gateway/mock_backend.h"
 #include "gateway/replay.h"
@@ -19,11 +20,17 @@
 #include <string>
 #include <utility>
 
-// replayarena CLI (issue #4 part 3b).
+// replayarena CLI (issue #4 part 3b; verify added in issue #5 part 5b).
 //
 //   replayarena replay <trace-file>
 //     Replays a trace and reports the verdict. Exit codes per SPEC 4.6:
 //     0 clean, 1 divergence, 2 corruption (including unreadable files).
+//
+//   replayarena verify <trace-file>
+//     Verifies a recorded werewolf match: gateway replay must be clean
+//     and the match must reconstruct from the recorded requests and
+//     replies alone (prompt bytes re-derived and compared). Prints the
+//     transcript hash. Same exit codes as replay.
 //
 //   replayarena record-fixture <trace-file>
 //     Records the canonical fixture workload (deterministic mock-backend
@@ -69,6 +76,50 @@ int run_replay(const char* path) {
   }
   case ReplayVerdict::kCorrupt:
     std::fprintf(stderr, "corrupt: %s is not a readable trace\n", path);
+    return 2;
+  }
+  return 2; // unreachable
+}
+
+int run_verify(const char* path) {
+  std::ifstream in(path, std::ios::binary);
+  if (!in) {
+    std::fprintf(stderr, "verify: cannot read %s\n", path);
+    return 2;
+  }
+  std::ostringstream buffer;
+  buffer << in.rdbuf();
+  const arena::MatchReplayResult result = arena::replay_match(std::move(buffer).str());
+
+  switch (result.verdict) {
+  case arena::MatchReplayVerdict::kClean: {
+    const arena::MatchMeta& meta = *result.meta;
+    std::printf("verified: match reconstructs cleanly from the trace\n");
+    std::printf("  seed=%llu players=%zu discussion_rounds=%zu max_attempts=%zu\n",
+                static_cast<unsigned long long>(result.header->seed), meta.game.player_count,
+                meta.game.discussion_rounds, meta.max_attempts);
+    std::printf("  winner=%s rounds=%zu events=%zu\n",
+                result.winner == arena::Team::kVillage ? "village" : "werewolves", result.rounds,
+                result.transcript.size());
+    std::printf("  requests=%zu retries=%zu fallbacks=%zu\n", result.stats.requests_submitted,
+                result.stats.retries, result.stats.fallbacks);
+    std::printf("transcript sha256=%s\n", result.transcript_hash.c_str());
+    return 0;
+  }
+  case arena::MatchReplayVerdict::kDivergence:
+    std::printf("DIVERGENCE: %s\n", result.detail.c_str());
+    if (result.gateway_divergence.has_value()) {
+      const ReplayDivergence& d = *result.gateway_divergence;
+      std::printf("  at record %zu (tick %llu, component %s)\n", d.record_index,
+                  static_cast<unsigned long long>(d.tick), d.component.c_str());
+      std::printf("  expected: %s\n            sha256=%s\n", d.expected.c_str(),
+                  d.expected_sha256.c_str());
+      std::printf("  actual:   %s\n            sha256=%s\n", d.actual.c_str(),
+                  d.actual_sha256.c_str());
+    }
+    return 1;
+  case arena::MatchReplayVerdict::kCorrupt:
+    std::fprintf(stderr, "corrupt: %s: %s\n", path, result.detail.c_str());
     return 2;
   }
   return 2; // unreachable
@@ -144,10 +195,14 @@ int main(int argc, char** argv) {
   if (argc == 3 && std::string(argv[1]) == "replay") {
     return run_replay(argv[2]);
   }
+  if (argc == 3 && std::string(argv[1]) == "verify") {
+    return run_verify(argv[2]);
+  }
   if (argc == 3 && std::string(argv[1]) == "record-fixture") {
     return run_record_fixture(argv[2]);
   }
   std::fprintf(stderr, "usage: replayarena replay <trace-file>\n"
+                       "       replayarena verify <trace-file>\n"
                        "       replayarena record-fixture <trace-file>\n");
   return 64;
 }
