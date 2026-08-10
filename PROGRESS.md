@@ -32,14 +32,16 @@ Rules for this file:
   templates, response parser, retry-then-default fallback policy (issue
   #5 part 3, merged); match runner driving full matches through the
   gateway with parallel per-phase fan-out and recorded matches
-  replaying kClean (issue #5 part 4, PR open); 276 tests plus the
-  fixture replay gate, all time-dependent behavior stepped on the
-  simulated clock with zero sleeps outside the real-clock integration
-  and I/O paths.
-- **Next issue up**: issue #5 (werewolf arena, v0.4), five PRs planned
-  on the issue: seeds+roles (merged), game state machine (merged),
-  agents (merged), match runner (PR open), spectator CLI + verify.
-  Then the manual real-Ollama match demo.
+  replaying kClean (issue #5 part 4, merged); trace annotation records
+  carrying match metadata (part 5a, merged); match reconstruction from
+  the trace alone plus the `verify` CLI printing the transcript hash
+  (part 5b, PR open); 293 tests plus the fixture replay gate, all
+  time-dependent behavior stepped on the simulated clock with zero
+  sleeps outside the real-clock integration and I/O paths.
+- **Next issue up**: issue #5 (werewolf arena, v0.4). Part 5 split into
+  three PRs (plan comment on the issue): 5a match metadata (merged),
+  5b verify (PR open), 5c spectator CLI + a `match` CLI command to run
+  and record a match. Then the manual real-Ollama match demo.
 
 ---
 
@@ -1054,6 +1056,69 @@ worth the writing material)**
 **Dead ends**
 - None over the 30-minute bar this session.
 
+### 2026-08-10 - Issue #5 parts 5a and 5b: the trace becomes the proof
+
+**Shipped**
+- Part 4 (match runner) merged after a fully green CI run.
+- Part 5 split into three PRs (plan comment posted on the issue): the
+  combined spectator + verify diff was far past the ~400-line bar, and
+  verify needed a format capability first.
+- Part 5a (merged): `TraceAnnotation` record kind 8 - the additive
+  opaque key/value kind SPEC section 6 reserved, recorded and read by
+  the gateway without interpretation and stripped by replay comparison
+  wherever it appears. Format version unchanged; the committed fixture
+  is byte-identical. `src/arena/match_meta.h` puts the arena's match
+  parameters (player count, discussion rounds, max_attempts) under the
+  `arena-werewolf-match-v1` key, and run_match records it before any
+  gateway record. Deliberately minimal: seed lives in the header, model
+  and deadlines live in the arrivals - nothing stored twice.
+- Part 5b (PR open): `src/arena/match_replay.h` rebuilds a match from
+  its trace alone. Layer 1: gateway replay must be kClean. Layer 2: the
+  runner's decision procedure re-run against recorded arrivals and
+  outcomes - same retry accounting, same fallbacks - with every prompt
+  re-derived and compared byte-for-byte against the recorded request
+  (arena-level divergence with SHA-256 fingerprints on mismatch).
+  Semantic completeness (meta present, shutdown recorded, exactly one
+  outcome per arrival) is checked here, where trace_file.h deferred it.
+  `src/arena/transcript.h` gives the transcript a canonical encoding
+  and SHA-256; `replayarena verify <trace>` prints the summary and
+  hash with SPEC 4.6 exit codes.
+- 17 new tests (293 total): recorded matches (cooperative, retried,
+  fallback-heavy) reconstruct transcript-, stats-, and hash-identical
+  to the live run; tampered prompts are arena divergences while
+  tampered replies are gateway divergences; truncated recordings are
+  incomplete, not clean; the transcript hash of a fixed default-driven
+  game is pinned on macOS and re-asserted by CI on Linux.
+
+**Decisions**
+- Match metadata rides IN the trace as an annotation rather than as
+  CLI flags to verify or a sidecar file: the acceptance claim is that
+  the trace is the self-contained auditable artifact, and a
+  reconstruction that needs out-of-band parameters would quietly
+  reconstruct a different match when handed the wrong ones. The
+  annotation kind keeps the gateway format game-agnostic - it carries
+  bytes it never interprets.
+- Prompt bytes are re-derived and compared, not trusted: prompts are a
+  pure function of (game state, query, attempt), so the recorded
+  arrival either matches the reconstruction exactly or the trace was
+  not produced by this code, config, and seed. This is what makes
+  verify an integrity check rather than a pretty-printer, and it
+  splits fault detection by layer: response tampering fails the
+  gateway replay, prompt tampering fails the arena reconstruction.
+- An id with no arrival record reconstructs as a submit refusal:
+  refusals never reach the core, so they leave no trace record, but
+  the live runner still burned the id and the attempt. Mirroring that
+  exactly is why reconstructed MatchStats equal live MatchStats, which
+  the tests assert field for field.
+- Completeness-as-divergence: a frame-boundary truncation reads as a
+  valid shorter trace by design (trace_file.h), so replay_match
+  refuses it via the completeness checks instead of reconstructing a
+  shorter match that verifies cleanly - the hash would otherwise
+  attest to a match that never finished.
+
+**Dead ends**
+- None over the 30-minute bar this session.
+
 ---
 
 ## Insights (one-liners worth expanding into posts)
@@ -1084,3 +1149,9 @@ worth the writing material)**
 - An idempotent data race is still a data race: libstdc++ lazily caches
   ctype conversions with plain char writes, and the fix is to make lazy
   initialization not lazy, not to teach the sanitizer to look away.
+- A verifier that trusts the recorded inputs is a pretty-printer;
+  re-derive everything derivable and compare bytes, and it becomes a
+  proof-checker.
+- If your container format can be silently truncated, completeness is a
+  semantic check some layer must own on purpose - name that layer or
+  the shortened artifact will verify cleanly.
