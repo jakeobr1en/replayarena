@@ -2,9 +2,18 @@
 
 #include "gateway/request.h"
 
+#include <string_view>
 #include <vector>
 
 namespace replayarena {
+
+// Failure convention for real-backend adapters: the Backend contract
+// forbids exceptions across this boundary, so adapter-detected failures
+// (transport errors, HTTP errors, unparseable replies) are reported as
+// output bytes beginning with this prefix. The prefix is part of the
+// payload: failures land in traces and replay byte-for-byte like any
+// other response, and callers detect them with one starts_with check.
+constexpr inline std::string_view kBackendErrorPrefix = "[backend-error] ";
 
 // A model backend (issue #3). Implementations: MockBackend (deterministic,
 // for tests and benchmarks), Ollama and OpenAI-compatible HTTP adapters
