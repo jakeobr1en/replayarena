@@ -77,14 +77,16 @@ inline TraceIndex index_records(const std::vector<TraceRecord>& records) {
   TraceIndex index;
   for (const TraceRecord& record : records) {
     if (const TraceAnnotation* note = std::get_if<TraceAnnotation>(&record)) {
-      if (note->key != kMatchMetaKey) {
+      const bool v1 = note->key == kMatchMetaKeyV1;
+      const bool v2 = note->key == kMatchMetaKeyV2;
+      if (!v1 && !v2) {
         continue;
       }
       if (index.meta.has_value()) {
         index.error = "trace carries more than one match metadata annotation";
         return index;
       }
-      index.meta = decode_match_meta(note->value);
+      index.meta = v2 ? decode_match_meta_v2(note->value) : decode_match_meta_v1(note->value);
       if (!index.meta.has_value()) {
         index.error = "match metadata annotation does not decode";
         return index;
@@ -147,13 +149,19 @@ reconstruct_round(const WerewolfGame& game, const TraceIndex& index,
     }
     const TraceArrival& arrival = *found->second;
     const std::string expected_prompt = build_prompt(game, query, attempt);
-    if (arrival.prompt != expected_prompt || arrival.client_id != player_name(query.player)) {
+    // The roster check only exists for v2 metadata; a v1 trace recorded
+    // no roster, so there is nothing to compare against.
+    const std::string* expected_model =
+        index.meta->seat_models.empty() ? nullptr : &index.meta->seat_models[query.player];
+    if (arrival.prompt != expected_prompt || arrival.client_id != player_name(query.player) ||
+        (expected_model != nullptr && arrival.model != *expected_model)) {
       return "request " + std::to_string(request_id) + " (player " + player_name(query.player) +
              ", attempt " + std::to_string(attempt + 1) +
              ") does not match the reconstruction: expected prompt sha256=" +
              sha256_hex(expected_prompt) + " client=" + player_name(query.player) +
+             (expected_model != nullptr ? " model=" + *expected_model : std::string()) +
              ", recorded prompt sha256=" + sha256_hex(arrival.prompt) +
-             " client=" + arrival.client_id;
+             " client=" + arrival.client_id + " model=" + arrival.model;
     }
     const RequestOutcome& outcome = *index.outcomes.at(request_id);
     if (outcome.status != OutcomeStatus::kOk) {
