@@ -41,10 +41,12 @@ Rules for this file:
   open); 297 tests plus the fixture replay gate, all time-dependent
   behavior stepped on the simulated clock with zero sleeps outside the
   real-clock integration and I/O paths.
-- **Next issue up**: none open. Issue #5 closed and v0.4.0 tagged
-  (real-Ollama demo trace committed, CI verifies it offline on every
-  PR). v0.5 (leaderboard + match browser) planning starts from
-  scratch, per SPEC non-goals - open new issues before any code.
+- **Next issue up**: issue #36 (leaderboard core: mixed-model matches,
+  tournament runner, verified aggregation), then issue #37 (match
+  browser web UI). Both planned with full acceptance criteria; SPEC
+  sections 5.1/5.2 are the scope contract. Issue #36 plan: PR 1 SPEC +
+  hygiene (this PR), PR 2 per-seat model roster + meta schema v2, PR 3
+  tournament runner, PR 4 leaderboard aggregation.
 - **Host note**: Ollama 0.32.7 is now installed via Homebrew with
   llama3.2:1b pulled (1.3 GB in ~/.ollama), left in place for future
   demo recordings; the serve process is not left running.
@@ -1188,6 +1190,36 @@ worth the writing material)**
 - Verification of the acceptance box was done with the server
   deliberately stopped first, so "replays cleanly offline" is an
   observed fact, not an inference from the architecture.
+
+**Dead ends**
+- None over the 30-minute bar this session.
+
+### 2026-08-10 - v0.5 planned: issues #36 and #37, SPEC amended
+
+**Shipped**
+- Real-Ollama demo PR merged; issue #5 closed; v0.4.0 tagged and
+  released. Post-release status docs PR merged.
+- v0.5 planning per the issues-before-code rule: issue #36
+  (leaderboard core: per-seat model roster + meta schema v2,
+  tournament runner with named sub-seed match derivation, aggregation
+  counting only verified traces, plain per-role tallies) and issue #37
+  (match browser: cpp-httplib server-side HTML over verified traces,
+  reusing the CLI's rendering function; unverified traces flagged and
+  never rendered; HTML escaping treated as load-bearing).
+- SPEC sections 5.1/5.2 added as the scope contract (roadmap row
+  updated); .gitignore gains .cache/ (clangd index had been sitting
+  untracked in git status).
+
+**Decisions**
+- No Elo-style rating in v0.5, plain per-role counts: werewolf is a
+  hidden-role team game, seat assignment dominates naive win rate, and
+  a wrong number with authority is worse than an honest count. Seat
+  rotation is seeded so no model owns a seat; rating models can be
+  revisited when there is data worth modeling.
+- The browser reuses render_transcript verbatim rather than growing a
+  second HTML-native renderer: one renderer, two frontends, and the
+  CLI/web agreement becomes a testable property instead of a
+  maintenance promise.
 
 **Dead ends**
 - None over the 30-minute bar this session.

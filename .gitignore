@@ -16,6 +16,7 @@ _deps/
 # Editors / IDEs
 .vscode/
 .idea/
+.cache/
 *.swp
 *~
 .DS_Store
