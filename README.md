@@ -62,14 +62,40 @@ This gets you three things:
 3. **Honest engineering.** Divergence detection in CI means nondeterminism
    is a build failure, not a philosophy debate.
 
+## A verified match, end to end
+
+The repository ships a real-model match as a demo artifact:
+[`demo/ollama_match.trace`](demo/ollama_match.trace) was recorded once
+against a local Ollama server, and CI re-verifies it offline on every PR.
+The trace is the match - watching and auditing it needs no model server:
+
+```sh
+# Watch the committed demo match (spectator view; wolf chat hidden)
+./build/replayarena spectate demo/ollama_match.trace
+
+# See everything, including the werewolves' night votes
+./build/replayarena spectate demo/ollama_match.trace --omniscient
+
+# Verify it: gateway replay must be clean, every prompt is re-derived
+# and byte-compared, and the transcript hash is printed
+./build/replayarena verify demo/ollama_match.trace
+```
+
+To record your own (requires an Ollama server with the model pulled):
+
+```sh
+./build/replayarena match my.trace --ollama localhost:11434 \
+    --model llama3.2:1b --players 7 --seed 42
+```
+
 ## Roadmap
 
 | Version | Scope | Status |
 |---------|-------|--------|
-| [v0.1](SPEC.md#8-roadmap) | Bounded MPSC queue + response cache + CI/sanitizers | in progress |
-| [v0.2](SPEC.md#8-roadmap) | Deadline-aware batch scheduler + worker pool + metrics + mock backend | planned |
-| [v0.3](SPEC.md#8-roadmap) | Trace record/replay + Ollama adapter | planned |
-| [v0.4](SPEC.md#8-roadmap) | Werewolf game loop + CLI spectator | planned |
+| [v0.1](SPEC.md#8-roadmap) | Bounded MPSC queue + response cache + CI/sanitizers | shipped (v0.1.0) |
+| [v0.2](SPEC.md#8-roadmap) | Deadline-aware batch scheduler + worker pool + metrics + mock backend | shipped (v0.2.0) |
+| [v0.3](SPEC.md#8-roadmap) | Trace record/replay + Ollama adapter | shipped (v0.3.0) |
+| [v0.4](SPEC.md#8-roadmap) | Werewolf game loop + CLI spectator | shipped (v0.4.0) |
 | [v0.5](SPEC.md#8-roadmap) | Leaderboard + match browser | out of scope until v0.4 ships |
 
 ## Building
