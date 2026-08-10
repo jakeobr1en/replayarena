@@ -35,6 +35,25 @@ endif()
 add_library(replayarena_gateway INTERFACE)
 target_include_directories(replayarena_gateway INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
+# cpp-httplib: the single third-party HTTP dependency (SPEC section 7),
+# pinned like googletest so CI and local builds agree byte-for-byte. The
+# feature-autodetect options are forced off so the build is identical
+# whether or not a machine happens to have OpenSSL/zlib installed. Only the
+# source dir is consumed (header-only), as SYSTEM so the header's internals
+# are exempt from our -Werror wall.
+include(FetchContent)
+set(HTTPLIB_USE_OPENSSL_IF_AVAILABLE OFF CACHE BOOL "" FORCE)
+set(HTTPLIB_USE_ZLIB_IF_AVAILABLE OFF CACHE BOOL "" FORCE)
+set(HTTPLIB_USE_BROTLI_IF_AVAILABLE OFF CACHE BOOL "" FORCE)
+set(HTTPLIB_USE_ZSTD_IF_AVAILABLE OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(
+  httplib
+  URL https://github.com/yhirose/cpp-httplib/archive/refs/tags/v0.53.0.tar.gz
+  URL_HASH SHA256=bb22ea23e82bb00e83a5629ed9b805b6dc079c64218d2f5f700df75ffc5aa33b
+  DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+FetchContent_MakeAvailable(httplib)
+target_include_directories(replayarena_gateway SYSTEM INTERFACE ${httplib_SOURCE_DIR})
+
 add_executable(replayarena src/main.cpp)
 target_link_libraries(replayarena PRIVATE replayarena_options)
 
