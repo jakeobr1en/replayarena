@@ -35,13 +35,15 @@ Rules for this file:
   replaying kClean (issue #5 part 4, merged); trace annotation records
   carrying match metadata (part 5a, merged); match reconstruction from
   the trace alone plus the `verify` CLI printing the transcript hash
-  (part 5b, PR open); 293 tests plus the fixture replay gate, all
-  time-dependent behavior stepped on the simulated clock with zero
-  sleeps outside the real-clock integration and I/O paths.
-- **Next issue up**: issue #5 (werewolf arena, v0.4). Part 5 split into
-  three PRs (plan comment on the issue): 5a match metadata (merged),
-  5b verify (PR open), 5c spectator CLI + a `match` CLI command to run
-  and record a match. Then the manual real-Ollama match demo.
+  (part 5b, merged); spectator rendering with default and omniscient
+  views plus the `spectate` and `match` CLI commands (part 5c, PR
+  open); 297 tests plus the fixture replay gate, all time-dependent
+  behavior stepped on the simulated clock with zero sleeps outside the
+  real-clock integration and I/O paths.
+- **Next issue up**: finish issue #5 (werewolf arena, v0.4): the one
+  open acceptance box is the manual real-Ollama match demo (`match
+  --ollama HOST:PORT --model NAME` is the path; no Ollama on this
+  host, so it needs a machine with a model server). Then tag v0.4.0.
 
 ---
 
@@ -1056,7 +1058,7 @@ worth the writing material)**
 **Dead ends**
 - None over the 30-minute bar this session.
 
-### 2026-08-10 - Issue #5 parts 5a and 5b: the trace becomes the proof
+### 2026-08-10 - Issue #5 parts 5a, 5b, 5c: the trace becomes the proof
 
 **Shipped**
 - Part 4 (match runner) merged after a fully green CI run.
@@ -1083,12 +1085,23 @@ worth the writing material)**
   `src/arena/transcript.h` gives the transcript a canonical encoding
   and SHA-256; `replayarena verify <trace>` prints the summary and
   hash with SPEC 4.6 exit codes.
-- 17 new tests (293 total): recorded matches (cooperative, retried,
+- Part 5c (PR open): `src/arena/spectator.h` renders a transcript as a
+  pure function of the transcript alone; default view is a village
+  onlooker's (roles/wolf votes/seer hidden, deaths reveal the victim's
+  role, final roles after the end), --omniscient shows everything
+  including tie-break audit markers. CLI: `spectate <trace>
+  [--omniscient]` (verifies first - an unverified trace is not
+  rendered) and `match <trace-file> [flags]` running a real match
+  through the gateway with the mock backend or --ollama HOST:PORT
+  --model NAME. Malformed options exit 64, never silently defaulted.
+- 21 new tests (297 total): recorded matches (cooperative, retried,
   fallback-heavy) reconstruct transcript-, stats-, and hash-identical
   to the live run; tampered prompts are arena divergences while
   tampered replies are gateway divergences; truncated recordings are
   incomplete, not clean; the transcript hash of a fixed default-driven
-  game is pinned on macOS and re-asserted by CI on Linux.
+  game is pinned on macOS and re-asserted by CI on Linux; exact-string
+  default and omniscient renderings; live and reconstructed matches
+  render byte-identically in both views.
 
 **Decisions**
 - Match metadata rides IN the trace as an annotation rather than as
@@ -1115,6 +1128,18 @@ worth the writing material)**
   refuses it via the completeness checks instead of reconstructing a
   shorter match that verifies cleanly - the hash would otherwise
   attest to a match that never finished.
+- Spectator rendering is a pure function of the transcript, called by
+  both the live and replay paths: "live and replayed matches render
+  identically" (acceptance criterion 5) then holds by construction,
+  and the test pins the construction instead of chasing the property.
+- spectate verifies before it renders: an unverified trace is not
+  shown to a human, because a pretty rendering of a tampered match is
+  exactly the failure mode the project exists to prevent.
+- Death lines reveal the victim's role in the default view (the
+  village turns over the body); the agent prompts never do. Human
+  spectator drama and agent information hiding are different filters
+  over the same omniscient transcript, which is why both live in
+  filter functions and neither in the game.
 
 **Dead ends**
 - None over the 30-minute bar this session.
