@@ -194,6 +194,47 @@ Acceptance criteria:
   the trace; a match id maps to exactly one trace.
 - CLI spectator: renders a live or replayed match from its trace.
 
+### 5.1 Leaderboard core (v0.5)
+
+Planned in issue #36; this section is the scope contract.
+
+- Mixed-model matches: a per-seat model roster in the match config (single
+  model remains the convenience case). The roster lands in the match
+  metadata annotation under a new schema key; v1 metadata stays decodable.
+  Match reconstruction checks recorded arrival models against the roster -
+  a mismatch is an arena divergence, same class as a prompt mismatch.
+- Tournament runner: N matches from one tournament seed, match seeds
+  derived as named sub-seeds, seat assignment seeded per match so no model
+  owns a seat. One trace per match plus an index file.
+- Aggregation: the leaderboard counts ONLY traces that verify. A trace
+  that fails verification is excluded and reported by name with its
+  verdict, never silently counted. Werewolf is asymmetric, so tallies are
+  per role (wins as werewolf, wins as village-aligned), not one blended
+  win rate. Plain counting, no Elo-style rating in v0.5: rating a
+  hidden-role team game is a modeling problem, and a wrong number with
+  authority is worse than an honest count.
+- Output (text table and JSON) is a deterministic function of the
+  verified trace set: stable ordering, no wall time, no iteration-order
+  leakage - the section 6 rules apply to leaderboard bytes.
+
+### 5.2 Match browser (v0.5)
+
+Planned in issue #37; read-only, single-process, no auth (section 9
+non-goals hold).
+
+- `replayarena serve <dir>`: cpp-httplib server (already the tree's one
+  HTTP dependency) rendering server-side HTML: leaderboard page, match
+  list from the tournament index, and per-match spectator views (default
+  and omniscient) that reuse the CLI's rendering function - one renderer,
+  two frontends.
+- The spectate rule applies to the web: a trace that does not verify is
+  flagged with its verdict and never rendered as a transcript.
+- Statement text is adversarial model output rendered into HTML; escaping
+  is load-bearing and gets its own tests.
+- The HTTP layer sits outside the deterministic core, like the metrics
+  endpoint: serving pages can never touch a scheduling decision or an RNG
+  stream.
+
 ## 6. Determinism requirements
 
 ### What is seeded
@@ -274,7 +315,7 @@ this implies a byte-identical game transcript.
 | v0.2 | Deadline-aware batch scheduler + worker pool; Prometheus metrics; deterministic mock backend | 4.3/4.5 criteria; benchmark vs naive baseline published |
 | v0.3 | Trace recorder + replay harness with divergence detection; Ollama adapter | 4.6 criteria; CI replays a fixture trace |
 | v0.4 | Werewolf game loop driving the gateway with N agents; CLI spectator | A full match records and replays identically |
-| v0.5 | Leaderboard + match browser | **Out of scope until v0.4 ships.** Not planned in detail on purpose. |
+| v0.5 | Leaderboard core (5.1) + match browser (5.2) | Leaderboard counts only verified traces; browser serves them read-only |
 
 Rate limiting (4.4) lands alongside v0.2 (it needs the clock abstraction).
 
