@@ -47,8 +47,9 @@ Rules for this file:
   sections 5.1/5.2 are the scope contract. Issue #36 plan: PR 1 SPEC +
   hygiene (merged), PR 2 per-seat model roster + meta schema v2
   (merged), PR 3 tournament runner (merged), PR 4 leaderboard
-  aggregation (PR open - closes the issue). Then issue #37, the match
-  browser.
+  aggregation (merged, issue closed). Issue #37 (match browser): PR 1
+  page rendering (merged), PR 2 server + serve CLI (PR open - closes
+  the issue and v0.5 scope). Then tag v0.5.0.
 - **Host note**: Ollama 0.32.7 is now installed via Homebrew with
   llama3.2:1b pulled (1.3 GB in ~/.ollama), left in place for future
   demo recordings; the serve process is not left running.
@@ -1267,6 +1268,26 @@ worth the writing material)**
   commit with a regression test; all earlier tamper tests had flipped
   fields that kept inputs structurally valid, which is why this
   survived until an aggregation test flipped a random middle byte.
+- Issue #37 PR 1 (same session): browser page rendering as pure
+  functions (browser_pages.h) - html_escape on every interpolation
+  (injection-shaped statements as fixtures), the match page embedding
+  the CLI spectator's rendering escaped in <pre> (one renderer, two
+  frontends, asserted), matches page linking only verified traces.
+  6 new tests (322 total).
+- Issue #37 PR 2 (same session): MatchBrowser server + serve CLI,
+  closing the issue and v0.5 scope. Everything verified once at
+  startup; handlers share only const data built in the constructor
+  (no locks by construction); unverified or unknown names are the
+  same 404 on /match/<name>; ctype warmup before the server pool's
+  first concurrent regex parse (the issue #24 rule). serve binds
+  127.0.0.1 on purpose - read-only but unauthenticated, so wider
+  exposure is a deliberate reverse-proxy act, not a default. 6 new
+  loopback tests (328 total) including byte-equality of served pages
+  against the pure renderings (CLI/web agreement as an equation, in
+  both views), injection-shaped statements served inert, 404s, and a
+  4-thread concurrent-route TSan target. CLI smoke: served a recorded
+  tournament directory, curled every route, corrupt trace excluded on
+  the leaderboard and 404 on direct access.
 
 **Dead ends**
 - None over the 30-minute bar this session.

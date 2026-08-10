@@ -88,6 +88,14 @@ To record your own (requires an Ollama server with the model pulled):
     --model llama3.2:1b --players 7 --seed 42
 ```
 
+Whole tournaments derive from one seed, and the results are browsable:
+
+```sh
+./build/replayarena tournament arena/ --models mock-a,mock-b --matches 8 --seed 42
+./build/replayarena leaderboard arena/   # counts only traces that verify
+./build/replayarena serve arena/         # read-only browser on 127.0.0.1:8080
+```
+
 ## Roadmap
 
 | Version | Scope | Status |
@@ -96,7 +104,7 @@ To record your own (requires an Ollama server with the model pulled):
 | [v0.2](SPEC.md#8-roadmap) | Deadline-aware batch scheduler + worker pool + metrics + mock backend | shipped (v0.2.0) |
 | [v0.3](SPEC.md#8-roadmap) | Trace record/replay + Ollama adapter | shipped (v0.3.0) |
 | [v0.4](SPEC.md#8-roadmap) | Werewolf game loop + CLI spectator | shipped (v0.4.0) |
-| [v0.5](SPEC.md#8-roadmap) | Leaderboard + match browser | out of scope until v0.4 ships |
+| [v0.5](SPEC.md#8-roadmap) | Leaderboard + match browser | shipped (v0.5.0) |
 
 ## Building
 
