@@ -45,8 +45,9 @@ Rules for this file:
   tournament runner, verified aggregation), then issue #37 (match
   browser web UI). Both planned with full acceptance criteria; SPEC
   sections 5.1/5.2 are the scope contract. Issue #36 plan: PR 1 SPEC +
-  hygiene (merged), PR 2 per-seat model roster + meta schema v2 (PR
-  open), PR 3 tournament runner, PR 4 leaderboard aggregation.
+  hygiene (merged), PR 2 per-seat model roster + meta schema v2
+  (merged), PR 3 tournament runner (PR open), PR 4 leaderboard
+  aggregation.
 - **Host note**: Ollama 0.32.7 is now installed via Homebrew with
   llama3.2:1b pulled (1.3 GB in ~/.ollama), left in place for future
   demo recordings; the serve process is not left running.
@@ -1232,6 +1233,16 @@ worth the writing material)**
   roster-count mismatch rejected, mixed-model match (cooperative and
   mute seats) reconstructing transcript-, stats-, and roster-exact,
   invalid rosters refusing to run, tampered arrival model caught.
+- Issue #36 PR 3 (same session): tournament runner. Match seeds and
+  seat rosters derive from one tournament seed (named sub-seeds:
+  "match-<i>" for seeds, "seats-<i>" for the roster shuffle over the
+  model list cycled across seats), planning functions pure and pinned
+  exactly (macOS-recorded, CI-checked on Linux). tournament CLI writes
+  match-<i>.trace per match plus a deterministic index.txt; the
+  leaderboard will re-derive everything from traces because only
+  verified traces count. 5 new tests (309 total) including a full
+  3-match tournament whose traces all reconstruct kClean with rosters
+  matching the plan and hash sets identical across same-seed reruns.
 
 **Dead ends**
 - None over the 30-minute bar this session.
