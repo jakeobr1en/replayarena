@@ -11,8 +11,9 @@ Rules for this file:
 
 ## Status
 
-- **Current phase**: v0.4 complete (v0.1.0 through v0.4.0 tagged);
-  v0.5 not yet planned.
+- **Current phase**: v0.5 complete (v0.1.0 through v0.5.0 tagged).
+  The SPEC roadmap is fully shipped; anything further is new scope and
+  starts with a SPEC amendment and fresh issues.
 - **What works today**: bounded MPSC `RequestQueue<T>` with backpressure,
   cancellation, and close/drain semantics; injected `Clock` abstraction
   (`SteadyClock` production, `SimulatedClock` manual advance); canonical
@@ -47,9 +48,8 @@ Rules for this file:
   sections 5.1/5.2 are the scope contract. Issue #36 plan: PR 1 SPEC +
   hygiene (merged), PR 2 per-seat model roster + meta schema v2
   (merged), PR 3 tournament runner (merged), PR 4 leaderboard
-  aggregation (merged, issue closed). Issue #37 (match browser): PR 1
-  page rendering (merged), PR 2 server + serve CLI (PR open - closes
-  the issue and v0.5 scope). Then tag v0.5.0.
+  aggregation (merged, issue closed). Issue #37 (match browser): both
+  PRs merged, issue closed, v0.5.0 tagged and released.
 - **Host note**: Ollama 0.32.7 is now installed via Homebrew with
   llama3.2:1b pulled (1.3 GB in ~/.ollama), left in place for future
   demo recordings; the serve process is not left running.
