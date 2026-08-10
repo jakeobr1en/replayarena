@@ -1,6 +1,9 @@
 #include "arena/match_replay.h"
+#include "arena/match_runner.h"
+#include "arena/spectator.h"
 #include "gateway/clock.h"
 #include "gateway/mock_backend.h"
+#include "gateway/ollama_backend.h"
 #include "gateway/replay.h"
 #include "gateway/request.h"
 #include "gateway/scheduler.h"
@@ -8,6 +11,7 @@
 #include "gateway/trace.h"
 #include "gateway/trace_recorder.h"
 
+#include <charconv>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -16,11 +20,15 @@
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <string>
+#include <string_view>
+#include <system_error>
 #include <utility>
 
-// replayarena CLI (issue #4 part 3b; verify added in issue #5 part 5b).
+// replayarena CLI (issue #4 part 3b; verify/spectate/match added in
+// issue #5 parts 5b and 5c).
 //
 //   replayarena replay <trace-file>
 //     Replays a trace and reports the verdict. Exit codes per SPEC 4.6:
@@ -32,6 +40,21 @@
 //     replies alone (prompt bytes re-derived and compared). Prints the
 //     transcript hash. Same exit codes as replay.
 //
+//   replayarena spectate <trace-file> [--omniscient]
+//     Renders a recorded match for a human viewer. The default view is
+//     what a village onlooker would see (wolf votes, seer inspections,
+//     and living players' roles hidden); --omniscient shows the full
+//     transcript. Verification runs first - a trace that does not verify
+//     is not rendered. Same exit codes as verify.
+//
+//   replayarena match <trace-file> [--players N] [--seed S]
+//                     [--discussion-rounds R] [--max-attempts K]
+//                     [--model NAME] [--ollama HOST:PORT] [--omniscient]
+//     Runs one werewolf match through the gateway, records it to
+//     trace-file, and renders it. The backend is the deterministic mock
+//     unless --ollama is given (which requires --model). Exit 0 iff the
+//     match completed and the trace was written.
+//
 //   replayarena record-fixture <trace-file>
 //     Records the canonical fixture workload (deterministic mock-backend
 //     run with cancellations) to a trace file. Regenerates the committed
@@ -41,15 +64,25 @@ namespace {
 
 using namespace replayarena;
 
-int run_replay(const char* path) {
+// Reads a whole file as binary, or nullopt (with a message on stderr)
+// when it cannot be opened.
+std::optional<std::string> read_binary_file(const char* command, const char* path) {
   std::ifstream in(path, std::ios::binary);
   if (!in) {
-    std::fprintf(stderr, "replay: cannot read %s\n", path);
-    return 2;
+    std::fprintf(stderr, "%s: cannot read %s\n", command, path);
+    return std::nullopt;
   }
   std::ostringstream buffer;
   buffer << in.rdbuf();
-  const ReplayResult result = replay_trace(std::move(buffer).str());
+  return std::move(buffer).str();
+}
+
+int run_replay(const char* path) {
+  const std::optional<std::string> bytes = read_binary_file("replay", path);
+  if (!bytes.has_value()) {
+    return 2;
+  }
+  const ReplayResult result = replay_trace(*bytes);
 
   switch (result.verdict) {
   case ReplayVerdict::kClean:
@@ -82,14 +115,11 @@ int run_replay(const char* path) {
 }
 
 int run_verify(const char* path) {
-  std::ifstream in(path, std::ios::binary);
-  if (!in) {
-    std::fprintf(stderr, "verify: cannot read %s\n", path);
+  const std::optional<std::string> bytes = read_binary_file("verify", path);
+  if (!bytes.has_value()) {
     return 2;
   }
-  std::ostringstream buffer;
-  buffer << in.rdbuf();
-  const arena::MatchReplayResult result = arena::replay_match(std::move(buffer).str());
+  const arena::MatchReplayResult result = arena::replay_match(*bytes);
 
   switch (result.verdict) {
   case arena::MatchReplayVerdict::kClean: {
@@ -123,6 +153,167 @@ int run_verify(const char* path) {
     return 2;
   }
   return 2; // unreachable
+}
+
+int run_spectate(const char* path, bool omniscient) {
+  const std::optional<std::string> bytes = read_binary_file("spectate", path);
+  if (!bytes.has_value()) {
+    return 2;
+  }
+  const arena::MatchReplayResult result = arena::replay_match(*bytes);
+  if (result.verdict == arena::MatchReplayVerdict::kDivergence) {
+    std::printf("DIVERGENCE: %s\n", result.detail.c_str());
+    std::printf("(a trace that does not verify is not rendered; run verify for the full report)\n");
+    return 1;
+  }
+  if (result.verdict == arena::MatchReplayVerdict::kCorrupt) {
+    std::fprintf(stderr, "corrupt: %s: %s\n", path, result.detail.c_str());
+    return 2;
+  }
+  std::fputs(arena::render_transcript(result.transcript, omniscient).c_str(), stdout);
+  return 0;
+}
+
+// --- the match command -------------------------------------------------
+
+struct MatchCliOptions {
+  const char* trace_path = nullptr;
+  std::size_t players = 7;
+  std::uint64_t seed = 1;
+  std::size_t discussion_rounds = 1;
+  std::size_t max_attempts = 3;
+  std::string model = "mock";
+  std::optional<std::string> ollama_host;
+  int ollama_port = 0;
+  bool omniscient = false;
+};
+
+bool parse_u64_arg(const char* text, std::uint64_t& out) {
+  const std::string_view view(text);
+  const auto [ptr, ec] = std::from_chars(view.data(), view.data() + view.size(), out);
+  return ec == std::errc() && ptr == view.data() + view.size();
+}
+
+// "HOST:PORT" -> (host, port); false on any other shape.
+bool parse_host_port(const char* text, std::string& host, int& port) {
+  const std::string_view view(text);
+  const std::size_t colon = view.rfind(':');
+  if (colon == std::string_view::npos || colon == 0 || colon + 1 == view.size()) {
+    return false;
+  }
+  std::uint64_t value = 0;
+  if (!parse_u64_arg(std::string(view.substr(colon + 1)).c_str(), value) || value == 0 ||
+      value > 65535) {
+    return false;
+  }
+  host = std::string(view.substr(0, colon));
+  port = static_cast<int>(value);
+  return true;
+}
+
+// Parses `match <trace-file> [flags]`; false (with a stderr message) on
+// any malformed input. No silent defaults for malformed values.
+bool parse_match_options(int argc, char** argv, MatchCliOptions& options) {
+  if (argc < 3 || std::string_view(argv[2]).substr(0, 2) == "--") {
+    std::fprintf(stderr, "match: first argument must be the output trace file\n");
+    return false;
+  }
+  options.trace_path = argv[2];
+  for (int i = 3; i < argc; ++i) {
+    const std::string_view flag(argv[i]);
+    if (flag == "--omniscient") {
+      options.omniscient = true;
+      continue;
+    }
+    if (i + 1 >= argc) {
+      std::fprintf(stderr, "match: %s needs a value\n", argv[i]);
+      return false;
+    }
+    const char* value = argv[++i];
+    std::uint64_t number = 0;
+    if (flag == "--players" && parse_u64_arg(value, number) && number > 0) {
+      options.players = static_cast<std::size_t>(number);
+    } else if (flag == "--seed" && parse_u64_arg(value, number)) {
+      options.seed = number;
+    } else if (flag == "--discussion-rounds" && parse_u64_arg(value, number)) {
+      options.discussion_rounds = static_cast<std::size_t>(number);
+    } else if (flag == "--max-attempts" && parse_u64_arg(value, number) && number > 0) {
+      options.max_attempts = static_cast<std::size_t>(number);
+    } else if (flag == "--model") {
+      options.model = value;
+    } else if (flag == "--ollama") {
+      std::string host;
+      int port = 0;
+      if (!parse_host_port(value, host, port)) {
+        std::fprintf(stderr, "match: --ollama expects HOST:PORT, got %s\n", value);
+        return false;
+      }
+      options.ollama_host = std::move(host);
+      options.ollama_port = port;
+    } else {
+      std::fprintf(stderr, "match: unknown or malformed option %s %s\n", argv[i - 1], value);
+      return false;
+    }
+  }
+  if (options.ollama_host.has_value() && options.model == "mock") {
+    std::fprintf(stderr, "match: --ollama requires --model (the Ollama model name)\n");
+    return false;
+  }
+  return true;
+}
+
+int run_match_cmd(const MatchCliOptions& options) {
+  arena::MatchConfig config;
+  config.game = arena::GameConfig{options.players, options.discussion_rounds};
+  config.master_seed = options.seed;
+  config.model = options.model;
+  config.fallback.max_attempts = options.max_attempts;
+  config.query_timeout = std::chrono::seconds(120);
+  config.gateway.worker_count = 4;
+
+  std::ofstream out(options.trace_path, std::ios::binary | std::ios::trunc);
+  if (!out) {
+    std::fprintf(stderr, "match: cannot write %s\n", options.trace_path);
+    return 2;
+  }
+  TraceRecorder recorder(out, arena::match_trace_header(config, "cli"));
+
+  // The mock is seeded from the master seed so different seeds give
+  // different (still deterministic) games; the Ollama backend gets the
+  // seed and temperature 0 for as much backend determinism as the model
+  // server offers - replay never depends on it (SPEC section 6).
+  std::unique_ptr<Backend> backend;
+  if (options.ollama_host.has_value()) {
+    OllamaBackend::Options ollama;
+    ollama.host = *options.ollama_host;
+    ollama.port = options.ollama_port;
+    ollama.seed = options.seed;
+    ollama.temperature = 0.0;
+    backend = std::make_unique<OllamaBackend>(std::move(ollama));
+  } else {
+    backend = std::make_unique<MockBackend>(options.seed);
+  }
+
+  SteadyClock clock;
+  const arena::MatchResult result = arena::run_match(config, clock, *backend, &recorder);
+  if (!result.completed) {
+    std::fprintf(stderr, "match: did not complete (player count must be >= 5)\n");
+    return 1;
+  }
+  out.flush();
+  if (!recorder.ok() || !out) {
+    std::fprintf(stderr, "match: write to %s failed\n", options.trace_path);
+    return 2;
+  }
+
+  std::fputs(arena::render_transcript(result.transcript, options.omniscient).c_str(), stdout);
+  std::printf("\nrecorded: %s (seed=%llu players=%zu)\n", options.trace_path,
+              static_cast<unsigned long long>(options.seed), options.players);
+  std::printf("  requests=%zu retries=%zu fallbacks=%zu\n", result.stats.requests_submitted,
+              result.stats.retries, result.stats.fallbacks);
+  std::printf("transcript sha256=%s\n", arena::transcript_sha256(result.transcript).c_str());
+  std::printf("verify with: replayarena verify %s\n", options.trace_path);
+  return 0;
 }
 
 // Mirrors the replay tests' recorded workload: 10 sequential requests on a
@@ -198,11 +389,31 @@ int main(int argc, char** argv) {
   if (argc == 3 && std::string(argv[1]) == "verify") {
     return run_verify(argv[2]);
   }
+  if ((argc == 3 || argc == 4) && std::string(argv[1]) == "spectate") {
+    const bool omniscient = argc == 4 && std::string(argv[3]) == "--omniscient";
+    if (argc == 4 && !omniscient) {
+      std::fprintf(stderr, "spectate: unknown option %s\n", argv[3]);
+      return 64;
+    }
+    return run_spectate(argv[2], omniscient);
+  }
+  if (argc >= 2 && std::string(argv[1]) == "match") {
+    MatchCliOptions options;
+    if (!parse_match_options(argc, argv, options)) {
+      return 64;
+    }
+    return run_match_cmd(options);
+  }
   if (argc == 3 && std::string(argv[1]) == "record-fixture") {
     return run_record_fixture(argv[2]);
   }
-  std::fprintf(stderr, "usage: replayarena replay <trace-file>\n"
-                       "       replayarena verify <trace-file>\n"
-                       "       replayarena record-fixture <trace-file>\n");
+  std::fprintf(stderr,
+               "usage: replayarena replay <trace-file>\n"
+               "       replayarena verify <trace-file>\n"
+               "       replayarena spectate <trace-file> [--omniscient]\n"
+               "       replayarena match <trace-file> [--players N] [--seed S]\n"
+               "                         [--discussion-rounds R] [--max-attempts K]\n"
+               "                         [--model NAME] [--ollama HOST:PORT] [--omniscient]\n"
+               "       replayarena record-fixture <trace-file>\n");
   return 64;
 }
