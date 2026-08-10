@@ -24,6 +24,8 @@ function(replayarena_add_test name)
     PROPERTIES TIMEOUT 120)
 endfunction()
 
+replayarena_add_test(arena_roles_test)
+replayarena_add_test(arena_seeds_test)
 replayarena_add_test(cache_key_test)
 replayarena_add_test(cache_metrics_test)
 replayarena_add_test(clock_test)
