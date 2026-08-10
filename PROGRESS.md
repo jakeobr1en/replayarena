@@ -19,11 +19,14 @@ Rules for this file:
   per-entry TTL, and LRU eviction under a byte cap with deterministic
   eviction order; complete scheduler stack (issue #3 done): pure decision
   core, threaded driver, worker pool, benchmarks; per-client token-bucket
-  rate limiting in front of the ingress queue (issue #15, PR open);
-  125 tests, all time-dependent behavior stepped on the simulated clock
+  rate limiting in front of the ingress queue (issue #15, merged);
+  Prometheus metrics primitives and registry (issue #17 part 1, PR open);
+  136 tests, all time-dependent behavior stepped on the simulated clock
   with zero sleeps outside the two real-clock integration paths.
-- **Next issue up**: v0.2 remainder - Prometheus metrics (needs an issue
-  opened from SPEC 4.5). Then #4 (trace record/replay).
+- **Next issue up**: issue #17 parts 2 and 3 - gateway instrumentation
+  (with the metrics-on/off event-stream invariance test) and the
+  /metrics endpoint (brings in cpp-httplib). Then #4 (trace
+  record/replay).
 
 ---
 
@@ -493,6 +496,45 @@ Rules for this file:
   the unit tests.
 - refill_period zero means "always full" (client unlimited) - a useful
   per-client override escape hatch and it keeps the division guarded.
+
+**Dead ends**
+- None over the 30-minute bar this session.
+
+### 2026-08-09 - Issue #17 part 1: metrics primitives and exposition
+
+**Shipped**
+- Issue #17 opened (Prometheus metrics, SPEC 4.5), split into three PRs
+  mirroring the issue #3 pattern: primitives, gateway instrumentation,
+  /metrics endpoint.
+- Issue #15 (rate limiter) merged to main after a fully green CI run
+  (clang-format + ASan/TSan x GCC 13/Clang 16, zero reports).
+- `src/gateway/metrics.h`: Counter and Gauge as single relaxed atomics;
+  fixed-bucket Histogram with le-inclusive bounds, per-bucket atomic
+  counts cumulated at render, and a CAS-loop atomic<double> sum.
+  Instrument updates take no lock and never allocate, so recording a
+  metric cannot block scheduling. MetricsRegistry owns instruments
+  (deque-backed for stable references, idempotent re-registration by
+  name + labels) and renders Prometheus text exposition; its mutex is
+  held only at registration and render.
+- 11 tests (136 total), including exact-string exposition assertions
+  and an 8-writers-vs-render-loop stress test as the TSan target.
+
+**Decisions**
+- Exposition output is asserted as exact strings in tests, because the
+  consumer is Prometheus, not a human: a formatting drift is a break,
+  not a nit.
+- Render order sorts by family name then label text, so the page is a
+  deterministic function of instrument values regardless of
+  registration order. Matches the house rule that unordered iteration
+  never surfaces in observable output, and makes the endpoint test
+  (part 3) a string comparison.
+- Histograms expose buckets only; p50/p99 are derived by Prometheus
+  from the buckets. No quantile math in the gateway, no float
+  comparisons anywhere near a decision.
+- A scrape racing updates may see count, sum, and buckets from slightly
+  different instants: accepted as standard Prometheus scrape semantics
+  (documented in the header) rather than fixed with a lock on the
+  observe path, which would violate the wait-free requirement.
 
 **Dead ends**
 - None over the 30-minute bar this session.
