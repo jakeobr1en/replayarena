@@ -40,10 +40,9 @@ Rules for this file:
   open); 297 tests plus the fixture replay gate, all time-dependent
   behavior stepped on the simulated clock with zero sleeps outside the
   real-clock integration and I/O paths.
-- **Next issue up**: finish issue #5 (werewolf arena, v0.4): the one
-  open acceptance box is the manual real-Ollama match demo (`match
-  --ollama HOST:PORT --model NAME` is the path; no Ollama on this
-  host, so it needs a machine with a model server). Then tag v0.4.0.
+- **Next issue up**: merge the real-Ollama demo PR, close issue #5,
+  tag v0.4.0. Then v0.5 (leaderboard + match browser) planning starts
+  from scratch, per SPEC non-goals.
 
 ---
 
@@ -1140,6 +1139,50 @@ worth the writing material)**
   spectator drama and agent information hiding are different filters
   over the same omniscient transcript, which is why both live in
   filter functions and neither in the game.
+- The best demo of a fallback policy is a model bad enough to need it:
+  a 1b model that confesses "I am the werewolf" on day 1 and still
+  produces a byte-verifiable match says more than a flawless run.
+
+**Dead ends**
+- None over the 30-minute bar this session.
+
+### 2026-08-10 - Issue #5 finale: a real model plays, the trace proves it
+
+**Shipped**
+- Parts 5b and 5c merged after fully green CI runs (the pinned
+  transcript hash held on Linux under both compilers and sanitizers).
+- The real-Ollama demo, previously deferred for lack of a model server
+  on this host: installed Ollama 0.32.7 via Homebrew, pulled
+  llama3.2:1b (1.3 GB), and recorded a real 7-player match with
+  `replayarena match demo/ollama_match.trace --ollama localhost:11434
+  --model llama3.2:1b --players 7 --seed 42`. The village won in round
+  2 (measured on the M4 Pro: 7.9 s wall clock, 33 requests, 10
+  retries, 4 fallbacks). The model server was then killed and `verify`
+  reconstructed the match offline: exit 0, same transcript hash as the
+  live run printed. That is the issue's final acceptance criterion
+  observed directly.
+- demo/ollama_match.trace committed (58 KB) with a new ctest
+  (`ollama_demo_verify`) running the real binary against it, so every
+  CI job re-verifies the real-model match offline forever - same
+  pattern as the trace fixture gate.
+- README: new "A verified match, end to end" section (spectate/verify
+  the committed trace, record your own), and the roadmap table
+  statuses fixed - they still said "v0.1 in progress" three releases
+  later.
+- 298 tests total. Full suite green locally; CI verdict on the PR.
+
+**Decisions**
+- The demo model is llama3.2:1b on purpose: small enough to download
+  in a sitting, and its sloppiness is a feature - the recorded match
+  shows retries and fallbacks doing real work (10 retries, 4 silences)
+  and still verifying byte-exact, which is a stronger demo than a
+  well-behaved model would give. It also produced the perfect
+  transcript line: the werewolf opened day 1 with "I am the werewolf,
+  and I will not be silenced." The fallback policy does not save a
+  model from itself; it only guarantees the match completes.
+- Verification of the acceptance box was done with the server
+  deliberately stopped first, so "replays cleanly offline" is an
+  observed fact, not an inference from the architecture.
 
 **Dead ends**
 - None over the 30-minute bar this session.

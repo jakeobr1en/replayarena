@@ -63,4 +63,12 @@ replayarena_add_test(worker_pool_test)
 add_test(NAME trace_fixture_replay
          COMMAND replayarena replay ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/fixture.trace)
 set_tests_properties(trace_fixture_replay PROPERTIES TIMEOUT 60)
+
+# The committed real-model demo match (issue #5 acceptance): recorded once
+# against a local Ollama server, verified offline forever. The trace alone
+# must reconstruct the match cleanly on every platform - no model server
+# in CI, which is the point.
+add_test(NAME ollama_demo_verify
+         COMMAND replayarena verify ${CMAKE_SOURCE_DIR}/demo/ollama_match.trace)
+set_tests_properties(ollama_demo_verify PROPERTIES TIMEOUT 60)
 replayarena_add_test(response_cache_stress_test)
