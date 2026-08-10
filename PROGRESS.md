@@ -46,8 +46,9 @@ Rules for this file:
   browser web UI). Both planned with full acceptance criteria; SPEC
   sections 5.1/5.2 are the scope contract. Issue #36 plan: PR 1 SPEC +
   hygiene (merged), PR 2 per-seat model roster + meta schema v2
-  (merged), PR 3 tournament runner (PR open), PR 4 leaderboard
-  aggregation.
+  (merged), PR 3 tournament runner (merged), PR 4 leaderboard
+  aggregation (PR open - closes the issue). Then issue #37, the match
+  browser.
 - **Host note**: Ollama 0.32.7 is now installed via Homebrew with
   llama3.2:1b pulled (1.3 GB in ~/.ollama), left in place for future
   demo recordings; the serve process is not left running.
@@ -1243,6 +1244,29 @@ worth the writing material)**
   verified traces count. 5 new tests (309 total) including a full
   3-match tournament whose traces all reconstruct kClean with rosters
   matching the plan and hash sets identical across same-seed reruns.
+- Issue #36 PR 4 (same session): leaderboard aggregation, closing the
+  issue. build_leaderboard verifies every input trace and counts ONLY
+  clean ones with rosters; failures and rosterless v1 traces are
+  excluded and reported by name. Seat-level per-side tallies (werewolf
+  vs village-aligned), no blended rating; ordering is win-rate
+  descending compared by integer cross-multiplication (no float in any
+  ordering), ties by name; text percentages are integer permille
+  arithmetic. leaderboard CLI scans a directory (sorted, so OS
+  iteration order cannot leak into output), prints the table, writes
+  leaderboard.json. 7 new tests (316 total): tallies equal direct
+  seat-by-seat inspection, byte-deterministic output under input
+  reordering, tampered trace excluded with totals dropping, v1 trace
+  excluded with the documented reason, no-float ordering pinned, exact
+  text and JSON renderings.
+- The leaderboard's tampered-trace test found a real crash: a mid-trace
+  byte flip can point a completion record at a batch the replayed core
+  never dispatched, and on_completion asserts on that (correct for a
+  live driver, fatal for a verifier fed untrusted bytes). Fixed in
+  replay, the untrusted-input boundary: it tracks dispatched batches
+  and reports foreign completions as structure divergences. Own fix
+  commit with a regression test; all earlier tamper tests had flipped
+  fields that kept inputs structurally valid, which is why this
+  survived until an aggregation test flipped a random middle byte.
 
 **Dead ends**
 - None over the 30-minute bar this session.

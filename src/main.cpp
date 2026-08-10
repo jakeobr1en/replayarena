@@ -1,3 +1,4 @@
+#include "arena/leaderboard.h"
 #include "arena/match_replay.h"
 #include "arena/match_runner.h"
 #include "arena/spectator.h"
@@ -62,6 +63,14 @@
 //     master seeds and seat rosters are derived sub-seeds, so the whole
 //     tournament is reproducible from one number. Writes match-<i>.trace
 //     per match plus index.txt. Exit 0 iff every match completed.
+//
+//   replayarena leaderboard <dir>
+//     Aggregates every .trace in the directory (issue #36): traces are
+//     verified first, and ONLY verified traces with seat rosters count;
+//     the rest are excluded and reported by name with a reason. Prints
+//     the per-model table (seat-level per-role tallies, no blended
+//     rating) and writes <dir>/leaderboard.json. Exit 0 iff at least
+//     one match counted.
 //
 //   replayarena record-fixture <trace-file>
 //     Records the canonical fixture workload (deterministic mock-backend
@@ -476,6 +485,45 @@ int run_tournament_cmd(const TournamentCliOptions& options) {
   return all_completed ? 0 : 1;
 }
 
+int run_leaderboard(const char* dir) {
+  std::error_code ec;
+  std::vector<std::filesystem::path> trace_paths;
+  for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+    if (entry.path().extension() == ".trace") {
+      trace_paths.push_back(entry.path());
+    }
+  }
+  if (ec) {
+    std::fprintf(stderr, "leaderboard: cannot read %s: %s\n", dir, ec.message().c_str());
+    return 2;
+  }
+  // Directory iteration order is OS-dependent; the leaderboard is not.
+  std::sort(trace_paths.begin(), trace_paths.end());
+
+  std::vector<std::pair<std::string, std::string>> traces;
+  for (const std::filesystem::path& path : trace_paths) {
+    std::optional<std::string> bytes = read_binary_file("leaderboard", path.string().c_str());
+    if (!bytes.has_value()) {
+      return 2;
+    }
+    traces.emplace_back(path.filename().string(), *std::move(bytes));
+  }
+
+  const arena::Leaderboard board = arena::build_leaderboard(traces);
+  std::fputs(arena::render_leaderboard_text(board).c_str(), stdout);
+
+  const std::filesystem::path json_path = std::filesystem::path(dir) / "leaderboard.json";
+  std::ofstream json(json_path, std::ios::binary | std::ios::trunc);
+  json << arena::render_leaderboard_json(board);
+  json.flush();
+  if (!json) {
+    std::fprintf(stderr, "leaderboard: cannot write %s\n", json_path.string().c_str());
+    return 2;
+  }
+  std::printf("wrote %s\n", json_path.string().c_str());
+  return board.matches_counted > 0 ? 0 : 1;
+}
+
 // Mirrors the replay tests' recorded workload: 10 sequential requests on a
 // SimulatedClock, three of them cancelled before submission so the core
 // deterministically observes the cancels at arrival.
@@ -571,6 +619,9 @@ int main(int argc, char** argv) {
     }
     return run_tournament_cmd(options);
   }
+  if (argc == 3 && std::string(argv[1]) == "leaderboard") {
+    return run_leaderboard(argv[2]);
+  }
   if (argc == 3 && std::string(argv[1]) == "record-fixture") {
     return run_record_fixture(argv[2]);
   }
@@ -584,6 +635,7 @@ int main(int argc, char** argv) {
                "       replayarena tournament <out-dir> [--models A,B,...] [--matches N]\n"
                "                         [--seed S] [--players P] [--discussion-rounds R]\n"
                "                         [--max-attempts K] [--ollama HOST:PORT]\n"
+               "       replayarena leaderboard <dir>\n"
                "       replayarena record-fixture <trace-file>\n");
   return 64;
 }
