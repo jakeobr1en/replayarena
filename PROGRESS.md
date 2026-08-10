@@ -11,7 +11,7 @@ Rules for this file:
 
 ## Status
 
-- **Current phase**: v0.3 in progress (v0.1.0 and v0.2.0 tagged).
+- **Current phase**: v0.4 in progress (v0.1.0, v0.2.0, v0.3.0 tagged).
 - **What works today**: bounded MPSC `RequestQueue<T>` with backpressure,
   cancellation, and close/drain semantics; injected `Clock` abstraction
   (`SteadyClock` production, `SimulatedClock` manual advance); canonical
@@ -25,12 +25,15 @@ Rules for this file:
   endpoint; complete trace record/replay (issue #4 done): canonical
   binary format, live-run recording, replay harness with divergence
   reports, replay CLI, committed fixture, and the CI replay gate;
-  Ollama backend adapter with minimal JSON helpers (issue #24, PR open);
-  209 tests plus the fixture replay gate, all time-dependent behavior
-  stepped on the simulated clock with zero sleeps outside the
-  real-clock integration and I/O paths.
-- **Next issue up**: issue #24 merges to complete v0.3 scope (tag
-  v0.3.0). After that, issue #5: the werewolf arena (v0.4).
+  Ollama backend adapter with minimal JSON helpers (issue #24, merged);
+  arena seed derivation and portable seeded role assignment (issue #5
+  part 1, PR open); 227 tests plus the fixture replay gate, all
+  time-dependent behavior stepped on the simulated clock with zero
+  sleeps outside the real-clock integration and I/O paths.
+- **Next issue up**: issue #5 (werewolf arena, v0.4), five PRs planned
+  on the issue: seeds+roles (PR open), game state machine, agents,
+  match runner, spectator CLI + verify. Then the manual real-Ollama
+  match demo.
 
 ---
 
@@ -835,6 +838,54 @@ worth the writing material)**
   suppression: making lazy init not lazy removes the race; a
   suppression would only hide this one and anything else in that
   function forever.
+
+**Dead ends**
+- None over the 30-minute bar this session.
+
+### 2026-08-09 - v0.3.0 released; issue #5 part 1: seeds and roles
+
+**Shipped**
+- Issue #24 (Ollama adapter) merged after the fully green re-run;
+  v0.3.0 tagged and released - v0.3 scope complete, replay gate live in
+  CI since part 3b.
+- Issue #5 plan posted on the issue: five PRs (seeds+roles, game state
+  machine, agents, match runner, spectator+verify), then the manual
+  real-Ollama match demo. Not planning v0.5 details, per SPEC non-goals.
+- sha256.h refactor (own commit): raw sha256_digest extracted,
+  sha256_hex now renders it; existing vectors pin the split changed
+  nothing.
+- `src/arena/seeds.h`: sub_seed(master, name) = first 8 bytes of
+  SHA-256(LE64(master) || name), little-endian - documented as part of
+  the determinism contract and cross-checked against an independent
+  SHA-256 implementation. SubSeededRng wraps mt19937_64 with hand-rolled
+  below(bound) (rejection sampling) and Fisher-Yates shuffle.
+- `src/arena/roles.h`: composition policy (N/4 wolves, one seer, rest
+  villagers, N >= 5) and assign_roles() as pure functions of
+  (master seed, player count).
+- 18 tests (227 total plus the fixture gate) pinning exact values
+  recorded on macOS/arm64 that CI re-asserts on Linux/x86-64: sub-seed
+  derivation, raw and bounded draw sequences, a full shuffle
+  permutation, complete role assignments at three player counts.
+
+**Decisions**
+- std::uniform_int_distribution and std::shuffle are banned from
+  replayable code: both are implementation-defined, and libstdc++ and
+  libc++ produce different values from the same engine. mt19937_64's
+  raw output IS pinned by the standard, so the arena hand-rolls the two
+  derived operations it needs, exactly once, in seeds.h. This is the
+  issue #4 committed-fixture lesson applied before the bug instead of
+  after it.
+- Sub-seeds derive via the in-tree SHA-256 rather than ad-hoc XOR
+  mixing: names become statistically independent streams, prefix names
+  cannot collide (the fixed-width master prefix delimits them), and the
+  derivation is trivially documentable as bytes.
+- below(bound <= 1) returns 0 without consuming a draw: a forced
+  outcome needs no randomness, and burning a draw on it would make
+  stream positions depend on how many degenerate choices a game path
+  hits. Pinned by test.
+- Role enum values are fixed constants: roles land in transcripts and
+  traces, so they are format, not implementation detail - same rule as
+  the trace record kinds.
 
 **Dead ends**
 - None over the 30-minute bar this session.

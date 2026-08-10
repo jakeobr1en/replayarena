@@ -79,8 +79,9 @@ inline void compress(std::array<std::uint32_t, 8>& state, const unsigned char* b
 
 } // namespace sha256_detail
 
-// Lowercase hex digest of the input bytes.
-inline std::string sha256_hex(std::string_view data) {
+// Raw 32-byte digest of the input bytes (big-endian word serialization,
+// as FIPS 180-4 specifies).
+inline std::array<unsigned char, 32> sha256_digest(std::string_view data) {
   std::array<std::uint32_t, 8> state = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
                                         0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
 
@@ -108,13 +109,25 @@ inline std::string sha256_hex(std::string_view data) {
     sha256_detail::compress(state, tail.data() + 64);
   }
 
+  std::array<unsigned char, 32> digest{};
+  for (std::size_t i = 0; i < 8; ++i) {
+    digest[4 * i] = static_cast<unsigned char>((state[i] >> 24) & 0xffU);
+    digest[4 * i + 1] = static_cast<unsigned char>((state[i] >> 16) & 0xffU);
+    digest[4 * i + 2] = static_cast<unsigned char>((state[i] >> 8) & 0xffU);
+    digest[4 * i + 3] = static_cast<unsigned char>(state[i] & 0xffU);
+  }
+  return digest;
+}
+
+// Lowercase hex digest of the input bytes.
+inline std::string sha256_hex(std::string_view data) {
   static constexpr char kHex[] = "0123456789abcdef";
+  const std::array<unsigned char, 32> digest = sha256_digest(data);
   std::string out;
   out.reserve(64);
-  for (const std::uint32_t word : state) {
-    for (int shift = 28; shift >= 0; shift -= 4) {
-      out.push_back(kHex[(word >> shift) & 0xfU]);
-    }
+  for (const unsigned char byte : digest) {
+    out.push_back(kHex[byte >> 4]);
+    out.push_back(kHex[byte & 0xfU]);
   }
   return out;
 }
