@@ -2,6 +2,7 @@
 
 #include "gateway/backend.h"
 #include "gateway/clock.h"
+#include "gateway/metrics.h"
 #include "gateway/rate_limiter.h"
 #include "gateway/request.h"
 #include "gateway/request_queue.h"
@@ -10,12 +11,15 @@
 #include "gateway/worker_pool.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -60,6 +64,16 @@ enum class SubmitResult : std::uint8_t {
 // or a scheduling decision (SPEC 4.4). If the queue then refuses an
 // admitted request, its token is refunded.
 //
+// Metrics (SPEC 4.5): pass a MetricsRegistry to instrument the gateway;
+// nullptr disables all metrics work. Instruments are updated with atomic
+// operations from the threads that already own the data - queue depth and
+// front-door rejections at submit(), everything else on the scheduler
+// thread - so metrics never add a lock to any path. Latency is measured
+// arrival-to-outcome on the scheduler thread (it excludes ingress queue
+// wait, which the benchmarks measure separately) and observed only for
+// completed requests. Metrics are observational: the event stream is
+// byte-identical with metrics on and off, pinned by test.
+//
 // Shutdown protocol: submit() starts refusing, the core rejects all pending
 // work (kShutdown), in-flight batches run to completion, then the queue is
 // closed and drained. Completions can never race the queue close because
@@ -80,11 +94,13 @@ class Scheduler {
   using OutcomeFn = std::function<void(RequestOutcome)>;
 
   Scheduler(const Config& config, const Clock& clock, Backend& backend, SchedulerEventSink& events,
-            OutcomeFn on_outcome)
+            OutcomeFn on_outcome, MetricsRegistry* metrics = nullptr)
       : clock_(clock),
         on_outcome_(std::move(on_outcome)),
         core_(core_config(config), events),
         arrival_capacity_(config.queue_capacity),
+        // Registered before thread_ starts: the scheduler thread reads these.
+        instruments_(register_instruments(metrics)),
         queue_(config.queue_capacity + config.worker_count + 1),
         pool_(config.worker_count, backend,
               [this](std::uint64_t batch_id, std::vector<BackendResponse> responses) {
@@ -113,16 +129,21 @@ class Scheduler {
     std::string limited_client; // survives the move below, for refunds
     if (limiter_.has_value()) {
       if (!limiter_->try_acquire(request.client_id)) {
+        count(instruments_.submit_rate_limited);
         return SubmitResult::kRateLimited;
       }
       limited_client = request.client_id;
     }
     switch (queue_.try_push_if_below(Input{std::move(request)}, arrival_capacity_)) {
     case PushResult::kOk:
+      if (instruments_.queue_depth != nullptr) {
+        instruments_.queue_depth->inc();
+      }
       return SubmitResult::kAccepted;
     case PushResult::kQueueFull:
       // Tokens meter admitted work; backpressure must not double-charge.
       refund_if_limited(limited_client);
+      count(instruments_.submit_queue_full);
       return SubmitResult::kQueueFull;
     default:
       refund_if_limited(limited_client);
@@ -151,6 +172,63 @@ class Scheduler {
   };
   struct ShutdownCmd {};
   using Input = std::variant<Request, BatchResult, ShutdownCmd>;
+
+  // Pointers into the registry; all null when metrics are disabled, so the
+  // disabled path costs one null check per site.
+  struct Instruments {
+    Gauge* queue_depth = nullptr;
+    Histogram* batch_size = nullptr;
+    Histogram* latency_seconds = nullptr;
+    Counter* completed_ok = nullptr;
+    Counter* completed_cancelled = nullptr;
+    Counter* rejected_infeasible = nullptr;
+    Counter* rejected_queue_full = nullptr;
+    Counter* rejected_shutdown = nullptr;
+    Counter* submit_rate_limited = nullptr;
+    Counter* submit_queue_full = nullptr;
+  };
+
+  static Instruments register_instruments(MetricsRegistry* registry) {
+    if (registry == nullptr) {
+      return {};
+    }
+    Instruments out;
+    out.queue_depth =
+        &registry->gauge("gateway_queue_depth", "Requests waiting in the ingress queue.");
+    out.batch_size = &registry->histogram("gateway_batch_size", "Requests per dispatched batch.",
+                                          {1, 2, 4, 8, 16, 32, 64});
+    out.latency_seconds = &registry->histogram(
+        "gateway_request_latency_seconds",
+        "Arrival-to-outcome latency for completed requests, seconds.",
+        {0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0});
+    out.completed_ok = &registry->counter("gateway_requests_completed_total",
+                                          "Terminal outcomes by status.", {{"status", "ok"}});
+    out.completed_cancelled =
+        &registry->counter("gateway_requests_completed_total", "Terminal outcomes by status.",
+                           {{"status", "cancelled"}});
+    out.rejected_infeasible =
+        &registry->counter("gateway_rejections_total", "Core rejections by reason.",
+                           {{"reason", "deadline_infeasible"}});
+    out.rejected_queue_full = &registry->counter(
+        "gateway_rejections_total", "Core rejections by reason.", {{"reason", "queue_full"}});
+    out.rejected_shutdown = &registry->counter(
+        "gateway_rejections_total", "Core rejections by reason.", {{"reason", "shutdown"}});
+    out.submit_rate_limited =
+        &registry->counter("gateway_submit_rejected_total",
+                           "Submissions refused at the front door, before entering the gateway.",
+                           {{"reason", "rate_limited"}});
+    out.submit_queue_full =
+        &registry->counter("gateway_submit_rejected_total",
+                           "Submissions refused at the front door, before entering the gateway.",
+                           {{"reason", "queue_full"}});
+    return out;
+  }
+
+  static void count(Counter* counter) {
+    if (counter != nullptr) {
+      counter->inc();
+    }
+  }
 
   static SchedulerConfig core_config(const Config& config) {
     SchedulerConfig core = config.core;
@@ -189,7 +267,12 @@ class Scheduler {
 
   void process(Input input, bool& stopping) {
     if (Request* request = std::get_if<Request>(&input)) {
-      act(core_.on_arrival(std::move(*request), clock_.now()));
+      const Clock::TimePoint now = clock_.now();
+      if (instruments_.queue_depth != nullptr) {
+        instruments_.queue_depth->dec();
+        arrival_times_.emplace(request->id, now);
+      }
+      act(core_.on_arrival(std::move(*request), now));
     } else if (BatchResult* completion = std::get_if<BatchResult>(&input)) {
       act(core_.on_completion(completion->batch_id, std::move(completion->responses),
                               clock_.now()));
@@ -201,10 +284,46 @@ class Scheduler {
 
   void act(SchedulerStep step) {
     for (Batch& batch : step.dispatches) {
+      if (instruments_.batch_size != nullptr) {
+        instruments_.batch_size->observe(static_cast<double>(batch.requests.size()));
+      }
       pool_.submit(std::move(batch));
     }
     for (RequestOutcome& outcome : step.outcomes) {
+      record_outcome(outcome);
       on_outcome_(std::move(outcome));
+    }
+  }
+
+  // Scheduler thread only, like arrival_times_.
+  void record_outcome(const RequestOutcome& outcome) {
+    if (instruments_.queue_depth == nullptr) { // metrics disabled
+      return;
+    }
+    const auto arrival = arrival_times_.find(outcome.request_id);
+    switch (outcome.status) {
+    case OutcomeStatus::kOk:
+      instruments_.completed_ok->inc();
+      if (arrival != arrival_times_.end()) {
+        const std::chrono::duration<double> elapsed = clock_.now() - arrival->second;
+        instruments_.latency_seconds->observe(elapsed.count());
+      }
+      break;
+    case OutcomeStatus::kCancelled:
+      instruments_.completed_cancelled->inc();
+      break;
+    case OutcomeStatus::kRejected:
+      if (outcome.reject_reason == RejectReason::kDeadlineInfeasible) {
+        instruments_.rejected_infeasible->inc();
+      } else if (outcome.reject_reason == RejectReason::kQueueFull) {
+        instruments_.rejected_queue_full->inc();
+      } else {
+        instruments_.rejected_shutdown->inc();
+      }
+      break;
+    }
+    if (arrival != arrival_times_.end()) {
+      arrival_times_.erase(arrival);
     }
   }
 
@@ -212,6 +331,10 @@ class Scheduler {
   const OutcomeFn on_outcome_;
   SchedulerCore core_; // touched by the scheduler thread only (after ctor)
   const std::size_t arrival_capacity_;
+  const Instruments instruments_;
+  // Arrival stamps for latency; scheduler thread only, populated iff
+  // metrics are enabled.
+  std::unordered_map<std::uint64_t, Clock::TimePoint> arrival_times_;
   std::optional<RateLimiter> limiter_; // engaged iff Config::rate_limit was
   RequestQueue<Input> queue_;
   WorkerPool pool_;
