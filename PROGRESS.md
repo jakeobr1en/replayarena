@@ -30,13 +30,16 @@ Rules for this file:
   part 1, merged); pure werewolf game state machine with exact event
   streams (issue #5 part 2, merged); agent layer - per-role prompt
   templates, response parser, retry-then-default fallback policy (issue
-  #5 part 3, PR open); 268 tests plus the fixture replay gate, all
-  time-dependent behavior stepped on the simulated clock with zero
-  sleeps outside the real-clock integration and I/O paths.
+  #5 part 3, merged); match runner driving full matches through the
+  gateway with parallel per-phase fan-out and recorded matches
+  replaying kClean (issue #5 part 4, PR open); 276 tests plus the
+  fixture replay gate, all time-dependent behavior stepped on the
+  simulated clock with zero sleeps outside the real-clock integration
+  and I/O paths.
 - **Next issue up**: issue #5 (werewolf arena, v0.4), five PRs planned
   on the issue: seeds+roles (merged), game state machine (merged),
-  agents (PR open), match runner, spectator CLI + verify. Then the
-  manual real-Ollama match demo.
+  agents (merged), match runner (PR open), spectator CLI + verify.
+  Then the manual real-Ollama match demo.
 
 ---
 
@@ -998,6 +1001,55 @@ worth the writing material)**
 - The clang-tidy naming warnings (camelBack functions) conflict with
   the codebase's established snake_case free functions and are
   warnings-only in CI; consistency with the existing code wins.
+
+**Dead ends**
+- None over the 30-minute bar this session.
+
+### 2026-08-10 - Issue #5 part 4: the match runner
+
+**Shipped**
+- Part 3 (agent layer) merged after a fully green CI run.
+- `src/arena/match_runner.h`: run_match() drives one werewolf match
+  through the gateway. It owns one Scheduler for the match's lifetime
+  (one match -> one gateway trace by construction), submits each
+  phase's queries in parallel before waiting on any (client id =
+  player name), collects outcomes through a cv-guarded collector,
+  parses replies, and applies the part-3 retry-then-default policy;
+  submit refusals, gateway rejections, and malformed replies each burn
+  one attempt. MatchStats accounts for every failure path separately.
+  match_trace_header() builds trace headers from the effective core
+  config so replay reconstructs the gateway that actually ran.
+- 8 tests (276 total plus the fixture gate): a full cooperative match
+  to a win through the real threaded gateway, identical-run transcript
+  equality, different-seed sanity, bounded retry resolving on the
+  final attempt, MockBackend-as-garbage falling back to defaults with
+  exact attempt accounting (parse_failures == fallbacks *
+  max_attempts), record-then-replay kClean on a run containing
+  retries, and a real-SteadyClock parallel fan-out test with a backend
+  that sleeps 1ms to force overlapping batches - zero deadline misses,
+  zero fallbacks. MatchRunner suite repeated 20x locally clean; TSan
+  verdict from CI.
+
+**Decisions**
+- Determinism through arrival-order independence, not scheduling
+  control: answers are position-matched to pending() (the part-2
+  design), all prompts for a phase are built from the same game state
+  before any submission, and request ids are a monotonic counter in
+  submission order. Worker interleaving can change batch composition
+  in the trace between runs, but the transcript cannot change and the
+  trace always replays kClean - pinned by test rather than assumed.
+- The runner treats gateway failures (rejections, submit refusals) the
+  same as malformed replies: one burned attempt, then the deterministic
+  default. A match must complete even against a fully failing backend;
+  the trace records what actually happened either way.
+- The scripted "cooperative" test agent extracts the first name from
+  the prompt's own "Legal choices:" line rather than knowing the game:
+  the test then exercises the full prompt -> model -> parse loop, and
+  a prompt-format drift breaks it visibly.
+- step() refusing a runner-built batch is treated as unreachable-but-
+  guarded (break, completed=false): the parser validates against the
+  same legal_targets() contract step() enforces, so a refusal would
+  mean a bug, not a game state - looping on it would hang the match.
 
 **Dead ends**
 - None over the 30-minute bar this session.
