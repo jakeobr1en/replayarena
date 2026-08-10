@@ -46,6 +46,7 @@ replayarena_add_test(scheduler_metrics_test)
 replayarena_add_test(scheduler_test)
 replayarena_add_test(trace_recorder_test)
 replayarena_add_test(trace_test)
+replayarena_add_test(werewolf_game_test)
 replayarena_add_test(worker_pool_test)
 
 # The replay gate (SPEC 4.6): every test run - including all four CI
