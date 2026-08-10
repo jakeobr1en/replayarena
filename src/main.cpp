@@ -1,4 +1,5 @@
 #include "arena/leaderboard.h"
+#include "arena/match_browser.h"
 #include "arena/match_replay.h"
 #include "arena/match_runner.h"
 #include "arena/spectator.h"
@@ -71,6 +72,12 @@
 //     the per-model table (seat-level per-role tallies, no blended
 //     rating) and writes <dir>/leaderboard.json. Exit 0 iff at least
 //     one match counted.
+//
+//   replayarena serve <dir> [--port P]
+//     The match browser (issue #37): a read-only web view over the
+//     directory's traces on 127.0.0.1 (default port 8080). Every trace
+//     is verified at startup; unverified traces are listed with their
+//     verdict but never rendered - the spectate rule on the web.
 //
 //   replayarena record-fixture <trace-file>
 //     Records the canonical fixture workload (deterministic mock-backend
@@ -485,7 +492,10 @@ int run_tournament_cmd(const TournamentCliOptions& options) {
   return all_completed ? 0 : 1;
 }
 
-int run_leaderboard(const char* dir) {
+// Reads every .trace in dir as (file name, bytes), sorted by name so
+// OS directory iteration order cannot leak into any output.
+bool read_trace_directory(const char* command, const char* dir,
+                          std::vector<std::pair<std::string, std::string>>& traces) {
   std::error_code ec;
   std::vector<std::filesystem::path> trace_paths;
   for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
@@ -494,21 +504,25 @@ int run_leaderboard(const char* dir) {
     }
   }
   if (ec) {
-    std::fprintf(stderr, "leaderboard: cannot read %s: %s\n", dir, ec.message().c_str());
-    return 2;
+    std::fprintf(stderr, "%s: cannot read %s: %s\n", command, dir, ec.message().c_str());
+    return false;
   }
-  // Directory iteration order is OS-dependent; the leaderboard is not.
   std::sort(trace_paths.begin(), trace_paths.end());
-
-  std::vector<std::pair<std::string, std::string>> traces;
   for (const std::filesystem::path& path : trace_paths) {
-    std::optional<std::string> bytes = read_binary_file("leaderboard", path.string().c_str());
+    std::optional<std::string> bytes = read_binary_file(command, path.string().c_str());
     if (!bytes.has_value()) {
-      return 2;
+      return false;
     }
     traces.emplace_back(path.filename().string(), *std::move(bytes));
   }
+  return true;
+}
 
+int run_leaderboard(const char* dir) {
+  std::vector<std::pair<std::string, std::string>> traces;
+  if (!read_trace_directory("leaderboard", dir, traces)) {
+    return 2;
+  }
   const arena::Leaderboard board = arena::build_leaderboard(traces);
   std::fputs(arena::render_leaderboard_text(board).c_str(), stdout);
 
@@ -522,6 +536,25 @@ int run_leaderboard(const char* dir) {
   }
   std::printf("wrote %s\n", json_path.string().c_str());
   return board.matches_counted > 0 ? 0 : 1;
+}
+
+int run_serve(const char* dir, int port) {
+  std::vector<std::pair<std::string, std::string>> traces;
+  if (!read_trace_directory("serve", dir, traces)) {
+    return 2;
+  }
+  arena::MatchBrowser browser(traces);
+  std::printf("verified %zu of %zu traces in %s\n", browser.verified_count(), traces.size(), dir);
+  // Loopback on purpose: the browser is read-only but unauthenticated
+  // (SPEC section 9 non-goals); exposing it wider is a deliberate act
+  // for a reverse proxy, not a default.
+  std::printf("serving on http://127.0.0.1:%d (Ctrl-C to stop)\n", port);
+  std::fflush(stdout); // the listen below blocks; piped output must not sit in the buffer
+  if (!browser.serve_forever("127.0.0.1", port)) {
+    std::fprintf(stderr, "serve: cannot bind 127.0.0.1:%d\n", port);
+    return 2;
+  }
+  return 0;
 }
 
 // Mirrors the replay tests' recorded workload: 10 sequential requests on a
@@ -622,6 +655,19 @@ int main(int argc, char** argv) {
   if (argc == 3 && std::string(argv[1]) == "leaderboard") {
     return run_leaderboard(argv[2]);
   }
+  if ((argc == 3 || argc == 5) && std::string(argv[1]) == "serve") {
+    int port = 8080;
+    std::uint64_t number = 0;
+    if (argc == 5 && (std::string(argv[3]) != "--port" || !parse_u64_arg(argv[4], number) ||
+                      number == 0 || number > 65535)) {
+      std::fprintf(stderr, "serve: only --port <1-65535> is accepted\n");
+      return 64;
+    }
+    if (argc == 5) {
+      port = static_cast<int>(number);
+    }
+    return run_serve(argv[2], port);
+  }
   if (argc == 3 && std::string(argv[1]) == "record-fixture") {
     return run_record_fixture(argv[2]);
   }
@@ -636,6 +682,7 @@ int main(int argc, char** argv) {
                "                         [--seed S] [--players P] [--discussion-rounds R]\n"
                "                         [--max-attempts K] [--ollama HOST:PORT]\n"
                "       replayarena leaderboard <dir>\n"
+               "       replayarena serve <dir> [--port P]\n"
                "       replayarena record-fixture <trace-file>\n");
   return 64;
 }
