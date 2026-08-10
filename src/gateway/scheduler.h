@@ -8,6 +8,7 @@
 #include "gateway/request_queue.h"
 #include "gateway/scheduler_core.h"
 #include "gateway/scheduler_events.h"
+#include "gateway/trace_recorder.h"
 #include "gateway/worker_pool.h"
 
 #include <atomic>
@@ -64,6 +65,13 @@ enum class SubmitResult : std::uint8_t {
 // or a scheduling decision (SPEC 4.4). If the queue then refuses an
 // admitted request, its token is refunded.
 //
+// Tracing (SPEC 4.6): pass a TraceRecorder to record the run. The driver
+// records every core input just before the core consumes it and every
+// outcome as it is delivered, and rewires the core's event sink through
+// the recorder (which forwards to the events argument, so an observer
+// sink keeps working while recording). Everything is written from the
+// scheduler thread in processing order - the order replay will re-feed.
+//
 // Metrics (SPEC 4.5): pass a MetricsRegistry to instrument the gateway;
 // nullptr disables all metrics work. Instruments are updated with atomic
 // operations from the threads that already own the data - queue depth and
@@ -93,14 +101,25 @@ class Scheduler {
   };
   using OutcomeFn = std::function<void(RequestOutcome)>;
 
+  // The config the core actually runs with (max_inflight_batches is
+  // overridden with worker_count). A trace header must snapshot THIS, so
+  // replay reconstructs the recorded core, not the requested one.
+  [[nodiscard]] static SchedulerConfig effective_core_config(const Config& config) {
+    SchedulerConfig core = config.core;
+    core.max_inflight_batches = config.worker_count;
+    return core;
+  }
+
   Scheduler(const Config& config, const Clock& clock, Backend& backend, SchedulerEventSink& events,
-            OutcomeFn on_outcome, MetricsRegistry* metrics = nullptr)
+            OutcomeFn on_outcome, MetricsRegistry* metrics = nullptr,
+            TraceRecorder* recorder = nullptr)
       : clock_(clock),
         on_outcome_(std::move(on_outcome)),
-        core_(core_config(config), events),
+        core_(effective_core_config(config), wire_events(events, recorder)),
         arrival_capacity_(config.queue_capacity),
         // Registered before thread_ starts: the scheduler thread reads these.
         instruments_(register_instruments(metrics)),
+        recorder_(recorder),
         queue_(config.queue_capacity + config.worker_count + 1),
         pool_(config.worker_count, backend,
               [this](std::uint64_t batch_id, std::vector<BackendResponse> responses) {
@@ -230,10 +249,15 @@ class Scheduler {
     }
   }
 
-  static SchedulerConfig core_config(const Config& config) {
-    SchedulerConfig core = config.core;
-    core.max_inflight_batches = config.worker_count;
-    return core;
+  // The core's sink is the recorder when recording (forwarding to the
+  // user's sink), the user's sink otherwise. Wiring happens here, before
+  // the scheduler thread exists, so the thread only ever sees it settled.
+  static SchedulerEventSink& wire_events(SchedulerEventSink& events, TraceRecorder* recorder) {
+    if (recorder == nullptr) {
+      return events;
+    }
+    recorder->set_forward(events);
+    return *recorder;
   }
 
   void refund_if_limited(const std::string& client_id) {
@@ -250,7 +274,11 @@ class Scheduler {
       if (input.has_value()) {
         process(std::move(*input), stopping);
       } else if (!stopping) {
-        act(core_.on_time(clock_.now())); // a timer trigger fired
+        const Clock::TimePoint now = clock_.now(); // a timer trigger fired
+        if (recorder_ != nullptr) {
+          recorder_->record_time(now);
+        }
+        act(core_.on_time(now));
       }
       if (stopping && core_.shutdown_complete()) {
         break;
@@ -268,15 +296,24 @@ class Scheduler {
   void process(Input input, bool& stopping) {
     if (Request* request = std::get_if<Request>(&input)) {
       const Clock::TimePoint now = clock_.now();
+      if (recorder_ != nullptr) {
+        recorder_->record_arrival(*request, now);
+      }
       if (instruments_.queue_depth != nullptr) {
         instruments_.queue_depth->dec();
         arrival_times_.emplace(request->id, now);
       }
       act(core_.on_arrival(std::move(*request), now));
     } else if (BatchResult* completion = std::get_if<BatchResult>(&input)) {
-      act(core_.on_completion(completion->batch_id, std::move(completion->responses),
-                              clock_.now()));
+      const Clock::TimePoint now = clock_.now();
+      if (recorder_ != nullptr) {
+        recorder_->record_completion(completion->batch_id, completion->responses, now);
+      }
+      act(core_.on_completion(completion->batch_id, std::move(completion->responses), now));
     } else {
+      if (recorder_ != nullptr) {
+        recorder_->record_shutdown();
+      }
       stopping = true;
       act(core_.begin_shutdown());
     }
@@ -290,13 +327,16 @@ class Scheduler {
       pool_.submit(std::move(batch));
     }
     for (RequestOutcome& outcome : step.outcomes) {
-      record_outcome(outcome);
+      if (recorder_ != nullptr) {
+        recorder_->record_outcome(outcome);
+      }
+      observe_outcome_metrics(outcome);
       on_outcome_(std::move(outcome));
     }
   }
 
   // Scheduler thread only, like arrival_times_.
-  void record_outcome(const RequestOutcome& outcome) {
+  void observe_outcome_metrics(const RequestOutcome& outcome) {
     if (instruments_.queue_depth == nullptr) { // metrics disabled
       return;
     }
@@ -332,6 +372,7 @@ class Scheduler {
   SchedulerCore core_; // touched by the scheduler thread only (after ctor)
   const std::size_t arrival_capacity_;
   const Instruments instruments_;
+  TraceRecorder* const recorder_; // scheduler thread only (after wiring)
   // Arrival stamps for latency; scheduler thread only, populated iff
   // metrics are enabled.
   std::unordered_map<std::uint64_t, Clock::TimePoint> arrival_times_;

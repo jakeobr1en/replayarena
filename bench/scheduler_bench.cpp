@@ -25,6 +25,8 @@
 #include "gateway/scheduler.h"
 #include "gateway/scheduler_core.h"
 #include "gateway/scheduler_events.h"
+#include "gateway/trace.h"
+#include "gateway/trace_recorder.h"
 
 #include <algorithm>
 #include <atomic>
@@ -34,6 +36,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <mutex>
+#include <optional>
+#include <ostream>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <variant>
@@ -155,7 +160,7 @@ RunResult run_baseline(std::size_t n, Clock::Duration backend_latency) {
 
 RunResult run_scheduler(std::size_t n, Clock::Duration backend_latency, std::size_t workers,
                         std::size_t max_batch, Clock::Duration max_wait,
-                        MetricsRegistry* metrics = nullptr) {
+                        MetricsRegistry* metrics = nullptr, std::ostream* trace_out = nullptr) {
   SteadyClock clock;
   MockBackend backend(1, backend_latency);
   CountingSink sink;
@@ -167,11 +172,19 @@ RunResult run_scheduler(std::size_t n, Clock::Duration backend_latency, std::siz
   config.core.max_batch_size = max_batch;
   config.core.max_wait = max_wait;
 
+  std::optional<TraceRecorder> trace_recorder;
+  if (trace_out != nullptr) {
+    TraceHeader header;
+    header.config = Scheduler::effective_core_config(config);
+    trace_recorder.emplace(*trace_out, header);
+  }
+
   const auto start = BenchClock::now();
   {
     Scheduler scheduler(
         config, clock, backend, sink,
-        [&recorder](RequestOutcome outcome) { recorder.completed(outcome.request_id); }, metrics);
+        [&recorder](RequestOutcome outcome) { recorder.completed(outcome.request_id); }, metrics,
+        trace_recorder.has_value() ? &*trace_recorder : nullptr);
     const Clock::TimePoint deadline = clock.now() + std::chrono::minutes(10);
     for (std::uint64_t id = 1; id <= n; ++id) {
       // Timestamp per attempt: latency measures accepted -> outcome (the
@@ -284,6 +297,13 @@ int main() {
   // instrumentation on the decision path (issue #17 part 2).
   MetricsRegistry registry;
   print_row("driver + metrics", run_scheduler(200000, {}, 2, 8, {}, &registry));
+  // Recording overhead (issue #4): same ceiling with a TraceRecorder
+  // writing to a memory-backed stream, so the number is the cost of
+  // serialization on the decision path, not of any particular disk.
+  std::ostringstream trace_out;
+  print_row("driver + recording", run_scheduler(200000, {}, 2, 8, {}, nullptr, &trace_out));
+  std::printf("  (recorded trace: %.1f MB in memory)\n",
+              static_cast<double>(trace_out.str().size()) / 1e6);
   print_row("core alone (batch=1)", run_core_ceiling(1000000));
 
   return 0;
