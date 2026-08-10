@@ -19,6 +19,7 @@
 // Build Release (-O3, NDEBUG) or the numbers are fiction.
 
 #include "gateway/clock.h"
+#include "gateway/metrics.h"
 #include "gateway/mock_backend.h"
 #include "gateway/request.h"
 #include "gateway/scheduler.h"
@@ -153,7 +154,8 @@ RunResult run_baseline(std::size_t n, Clock::Duration backend_latency) {
 }
 
 RunResult run_scheduler(std::size_t n, Clock::Duration backend_latency, std::size_t workers,
-                        std::size_t max_batch, Clock::Duration max_wait) {
+                        std::size_t max_batch, Clock::Duration max_wait,
+                        MetricsRegistry* metrics = nullptr) {
   SteadyClock clock;
   MockBackend backend(1, backend_latency);
   CountingSink sink;
@@ -167,9 +169,9 @@ RunResult run_scheduler(std::size_t n, Clock::Duration backend_latency, std::siz
 
   const auto start = BenchClock::now();
   {
-    Scheduler scheduler(config, clock, backend, sink, [&recorder](RequestOutcome outcome) {
-      recorder.completed(outcome.request_id);
-    });
+    Scheduler scheduler(
+        config, clock, backend, sink,
+        [&recorder](RequestOutcome outcome) { recorder.completed(outcome.request_id); }, metrics);
     const Clock::TimePoint deadline = clock.now() + std::chrono::minutes(10);
     for (std::uint64_t id = 1; id <= n; ++id) {
       // Timestamp per attempt: latency measures accepted -> outcome (the
@@ -271,8 +273,17 @@ int main() {
   print_row("scheduler w4 b8", run_scheduler(2000, 2ms, 4, 8, 1ms));
 
   // Ceilings: zero-latency backend, so the decision path is the load.
+  // A discarded warm-up run first: the first ceiling-scale run in the
+  // process pays cold-cache and page-fault costs that swamp the numbers
+  // (measured: the first run in a process is ~40% slower than the rest,
+  // whichever scenario goes first).
   std::printf("\n-- ceilings: zero-latency backend --\n");
+  (void)run_scheduler(200000, {}, 2, 8, {});
   print_row("driver end-to-end", run_scheduler(200000, {}, 2, 8, {}));
+  // Same run with a live MetricsRegistry: the delta is the full cost of
+  // instrumentation on the decision path (issue #17 part 2).
+  MetricsRegistry registry;
+  print_row("driver + metrics", run_scheduler(200000, {}, 2, 8, {}, &registry));
   print_row("core alone (batch=1)", run_core_ceiling(1000000));
 
   return 0;
