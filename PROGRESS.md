@@ -20,14 +20,14 @@ Rules for this file:
   eviction order; complete scheduler stack (issue #3 done): pure decision
   core, threaded driver, worker pool, benchmarks; per-client token-bucket
   rate limiting in front of the ingress queue (issue #15, merged);
-  Prometheus metrics primitives, registry, and full gateway
-  instrumentation with the metrics-on/off invariance test (issue #17
-  parts 1 and 2; part 2 PR open); 141 tests, all time-dependent behavior
-  stepped on the simulated clock with zero sleeps outside the two
-  real-clock integration paths.
-- **Next issue up**: issue #17 part 3 - the /metrics HTTP endpoint
-  (brings in cpp-httplib, the dependency pre-justified in SPEC section
-  7). Then #4 (trace record/replay).
+  complete Prometheus metrics (issue #17): primitives and registry,
+  full gateway instrumentation with the metrics-on/off invariance test,
+  and the /metrics HTTP endpoint on cpp-httplib (part 3 PR open);
+  145 tests, all time-dependent behavior stepped on the simulated clock
+  with zero sleeps outside the real-clock integration paths.
+- **Next issue up**: once #17 part 3 merges, v0.2 scope (SPEC 4.3, 4.4,
+  4.5) is complete - tag v0.2.0. Then issue #4: trace recorder and
+  deterministic replay, the feature the project is named for.
 
 ---
 
@@ -584,6 +584,35 @@ Rules for this file:
   not scenario. Fix: a discarded warm-up run before the measured
   ceiling rows. Under the 30-minute bar, but recorded because it is a
   benchmarking trap worth remembering.
+
+### 2026-08-09 - Issue #17 part 3: /metrics endpoint; SPEC 4.5 complete
+
+**Shipped**
+- Part 2 (instrumentation) merged after a fully green CI run.
+- cpp-httplib v0.53.0 as the single third-party HTTP dependency,
+  exactly as pre-justified in SPEC section 7: FetchContent pinned by
+  URL hash (googletest discipline), feature-autodetect options forced
+  off so builds do not depend on what a machine has installed, header
+  included as SYSTEM to keep it exempt from the project -Werror wall.
+- `src/gateway/metrics_endpoint.h`: MetricsEndpoint serves
+  registry.render() on GET /metrics from a dedicated listener thread,
+  with a before_scrape hook as the seam for scrape-time collectors
+  (CacheMetricsCollector plugs in there). OS-assigned port by default,
+  fixed-port overload for production.
+- 4 real-socket loopback tests (145 total): body and content-type match
+  render() exactly, hook observed, live updates visible across scrapes,
+  404 handling, idempotent stop.
+
+**Decisions**
+- The endpoint holds `const MetricsRegistry&` and the scrape path is
+  hook + render only: no instrument registration is reachable from
+  HTTP, so a scrape cannot even take the registration path of the
+  registry mutex story, let alone touch scheduling.
+- Loopback tests bind port 0 (OS-assigned) so parallel ctest runs and
+  CI containers cannot collide on a fixed port.
+
+**Dead ends**
+- None over the 30-minute bar this session.
 
 ---
 
