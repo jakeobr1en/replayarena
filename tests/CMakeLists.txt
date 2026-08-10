@@ -26,6 +26,7 @@ endfunction()
 
 replayarena_add_test(cache_key_test)
 replayarena_add_test(clock_test)
+replayarena_add_test(metrics_test)
 replayarena_add_test(mock_backend_test)
 replayarena_add_test(rate_limiter_test)
 replayarena_add_test(request_queue_test)
