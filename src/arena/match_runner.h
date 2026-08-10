@@ -58,11 +58,38 @@ struct MatchConfig {
   GameConfig game;
   std::uint64_t master_seed = 0;
   std::string model = "mock";
+  // Per-seat model roster (issue #36): empty means every seat runs
+  // `model`; otherwise it must hold exactly player_count non-empty
+  // entries and seat p runs seat_models[p]. Mixed-model matches are
+  // what a leaderboard compares.
+  std::vector<std::string> seat_models;
   FallbackPolicy fallback;
   // Per-request deadline: clock.now() at submission plus this budget.
   Clock::Duration query_timeout = std::chrono::seconds(60);
   Scheduler::Config gateway;
 };
+
+// The model seat p runs under this config.
+inline const std::string& seat_model(const MatchConfig& config, PlayerId player) {
+  return config.seat_models.empty() ? config.model : config.seat_models[player];
+}
+
+// Empty roster is valid (uniform match); a non-empty roster must cover
+// every seat with a non-empty model name.
+inline bool seat_models_valid(const MatchConfig& config) {
+  if (config.seat_models.empty()) {
+    return true;
+  }
+  if (config.seat_models.size() != config.game.player_count) {
+    return false;
+  }
+  for (const std::string& model : config.seat_models) {
+    if (model.empty()) {
+      return false;
+    }
+  }
+  return true;
+}
 
 // Counters for what the fallback machinery actually did. All three
 // failure paths (submit refusals, gateway rejections, malformed
@@ -157,7 +184,7 @@ inline void ask_round(PhaseContext& ctx, const std::vector<Query>& queries,
     Request request;
     request.id = request_id;
     request.client_id = player_name(queries[index].player);
-    request.model = ctx.config.model;
+    request.model = seat_model(ctx.config, queries[index].player);
     request.prompt = build_prompt(ctx.game, queries[index], attempt);
     request.deadline = ctx.clock.now() + ctx.config.query_timeout;
     ++ctx.stats.requests_submitted;
@@ -225,6 +252,9 @@ inline std::vector<Answer> resolve_phase(PhaseContext& ctx, const std::vector<Qu
 inline MatchResult run_match(const MatchConfig& config, const Clock& clock, Backend& backend,
                              TraceRecorder* recorder = nullptr) {
   MatchResult result;
+  if (!seat_models_valid(config)) {
+    return result;
+  }
   std::optional<WerewolfGame> game = WerewolfGame::create(config.game, config.master_seed);
   if (!game.has_value()) {
     return result;
@@ -232,12 +262,19 @@ inline MatchResult run_match(const MatchConfig& config, const Clock& clock, Back
 
   // The match parameters land in the trace before any gateway record, so
   // the trace alone reconstructs the match (part 5's verify/spectator
-  // consume this). Written before the Scheduler exists: the recorder's
-  // single-thread contract still belongs to this thread here.
+  // consume this). The recorded roster is always fully resolved - one
+  // entry per seat - so reconstruction never re-derives the uniform-vs-
+  // mixed distinction. Written before the Scheduler exists: the
+  // recorder's single-thread contract still belongs to this thread here.
   if (recorder != nullptr) {
-    recorder->record_annotation(
-        std::string(kMatchMetaKey),
-        encode_match_meta(MatchMeta{config.game, config.fallback.max_attempts}));
+    std::vector<std::string> roster;
+    roster.reserve(config.game.player_count);
+    for (PlayerId p = 0; p < config.game.player_count; ++p) {
+      roster.push_back(seat_model(config, p));
+    }
+    recorder->record_annotation(std::string(kMatchMetaKeyV2),
+                                encode_match_meta_v2(MatchMeta{
+                                    config.game, config.fallback.max_attempts, std::move(roster)}));
   }
 
   runner_detail::OutcomeCollector collector;

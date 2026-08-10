@@ -161,6 +161,84 @@ TEST(MatchReplay, FallbackMatchReconstructsExactly) {
   expect_reconstruction_matches_live(recorded);
 }
 
+// Mixed-model matches (issue #36): different seats run different
+// models, the backend behaves differently per model, and the trace
+// still reconstructs transcript-, stats-, and roster-exact.
+TEST(MatchReplay, MixedModelMatchReconstructsExactly) {
+  ScriptedBackend backend([](const Request& request) {
+    if (request.model == "mute") {
+      return std::string(); // never parses; this seat always falls back
+    }
+    return cooperative_reply(request);
+  });
+  MatchConfig config = base_config(8, 0xDEADBEEF);
+  config.fallback.max_attempts = 2;
+  config.seat_models = {"coop", "mute", "coop", "mute", "coop", "mute", "coop", "coop"};
+  const RecordedMatch recorded = record_match(config, backend);
+  ASSERT_TRUE(recorded.live.completed);
+  ASSERT_GT(recorded.live.stats.fallbacks, 0u); // the mute seats fell back
+  expect_reconstruction_matches_live(recorded);
+
+  const MatchReplayResult result = replay_match(recorded.trace);
+  ASSERT_TRUE(result.meta.has_value());
+  EXPECT_EQ(result.meta->seat_models, config.seat_models);
+}
+
+// A roster that does not cover every seat is an invalid config: nothing
+// runs, nothing is recorded.
+TEST(MatchReplay, InvalidSeatRosterRefusesToRun) {
+  ScriptedBackend backend(cooperative_reply);
+  SimulatedClock clock;
+  MatchConfig config = base_config(8, 1);
+  config.seat_models = {"a", "b"};
+  EXPECT_FALSE(run_match(config, clock, backend).completed);
+  config.seat_models = std::vector<std::string>(8, "a");
+  config.seat_models[3].clear();
+  EXPECT_FALSE(run_match(config, clock, backend).completed);
+}
+
+// Tampered model field: the roster check catches a recorded request
+// whose model contradicts the seat assignment.
+TEST(MatchReplay, TamperedArrivalModelIsAnArenaDivergence) {
+  ScriptedBackend backend(cooperative_reply);
+  const RecordedMatch recorded = record_match(base_config(8, 0xDEADBEEF), backend);
+  const std::string tampered = rewrite(recorded.trace, [](std::vector<TraceRecord>& records) {
+    for (TraceRecord& record : records) {
+      if (TraceArrival* arrival = std::get_if<TraceArrival>(&record)) {
+        if (arrival->request_id == 3) {
+          arrival->model += "-tampered";
+          return;
+        }
+      }
+    }
+    FAIL() << "no arrival with id 3";
+  });
+  const MatchReplayResult result = replay_match(tampered);
+  EXPECT_EQ(result.verdict, MatchReplayVerdict::kDivergence);
+  EXPECT_FALSE(result.gateway_divergence.has_value());
+  EXPECT_NE(result.detail.find("model=mock-tampered"), std::string::npos) << result.detail;
+}
+
+// v1 metadata (no roster) still reconstructs: the committed demo trace
+// predates the roster, and old traces must keep verifying. Synthesized
+// by swapping a fresh recording's v2 annotation for its v1 encoding.
+TEST(MatchReplay, V1MetadataStillReconstructs) {
+  ScriptedBackend backend(cooperative_reply);
+  const RecordedMatch recorded = record_match(base_config(8, 0xDEADBEEF), backend);
+  const std::string downgraded = rewrite(recorded.trace, [](std::vector<TraceRecord>& records) {
+    TraceAnnotation* note = std::get_if<TraceAnnotation>(&records.front());
+    ASSERT_NE(note, nullptr);
+    const std::optional<MatchMeta> meta = decode_match_meta_v2(note->value);
+    ASSERT_TRUE(meta.has_value());
+    note->key = std::string(kMatchMetaKeyV1);
+    note->value = encode_match_meta_v1(*meta);
+  });
+  const MatchReplayResult result = replay_match(downgraded);
+  ASSERT_EQ(result.verdict, MatchReplayVerdict::kClean) << result.detail;
+  EXPECT_TRUE(result.meta->seat_models.empty());
+  EXPECT_EQ(result.transcript.size(), recorded.live.transcript.size());
+}
+
 // Tampered prompt bytes: the gateway replay stays clean (prompts do not
 // shape scheduling events), so the arena layer must catch it.
 TEST(MatchReplay, TamperedPromptIsAnArenaDivergence) {

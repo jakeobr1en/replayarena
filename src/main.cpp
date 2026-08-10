@@ -128,6 +128,13 @@ int run_verify(const char* path) {
     std::printf("  seed=%llu players=%zu discussion_rounds=%zu max_attempts=%zu\n",
                 static_cast<unsigned long long>(result.header->seed), meta.game.player_count,
                 meta.game.discussion_rounds, meta.max_attempts);
+    if (!meta.seat_models.empty()) {
+      std::string models;
+      for (std::size_t i = 0; i < meta.seat_models.size(); ++i) {
+        models += (i == 0 ? "" : ",") + meta.seat_models[i];
+      }
+      std::printf("  models=%s\n", models.c_str());
+    }
     std::printf("  winner=%s rounds=%zu events=%zu\n",
                 result.winner == arena::Team::kVillage ? "village" : "werewolves", result.rounds,
                 result.transcript.size());

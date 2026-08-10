@@ -22,23 +22,46 @@
 namespace replayarena::arena {
 namespace {
 
-TEST(MatchMeta, RoundTripsExactly) {
-  const MatchMeta meta{GameConfig{8, 2}, 3};
-  const std::optional<MatchMeta> decoded = decode_match_meta(encode_match_meta(meta));
+TEST(MatchMeta, V1RoundTripsExactly) {
+  const MatchMeta meta{GameConfig{8, 2}, 3, {}};
+  const std::optional<MatchMeta> decoded = decode_match_meta_v1(encode_match_meta_v1(meta));
+  ASSERT_TRUE(decoded.has_value());
+  EXPECT_EQ(*decoded, meta);
+}
+
+TEST(MatchMeta, V2RoundTripsExactly) {
+  const MatchMeta meta{GameConfig{5, 1}, 2, {"a", "b", "a", "c", "a"}};
+  const std::optional<MatchMeta> decoded = decode_match_meta_v2(encode_match_meta_v2(meta));
   ASSERT_TRUE(decoded.has_value());
   EXPECT_EQ(*decoded, meta);
 }
 
 TEST(MatchMeta, EveryTruncatedValueIsRejected) {
-  const std::string full = encode_match_meta(MatchMeta{GameConfig{8, 2}, 3});
-  for (std::size_t cut = 0; cut < full.size(); ++cut) {
-    EXPECT_FALSE(decode_match_meta(full.substr(0, cut)).has_value()) << "cut at " << cut;
+  const std::string v1 = encode_match_meta_v1(MatchMeta{GameConfig{8, 2}, 3, {}});
+  for (std::size_t cut = 0; cut < v1.size(); ++cut) {
+    EXPECT_FALSE(decode_match_meta_v1(v1.substr(0, cut)).has_value()) << "v1 cut at " << cut;
+  }
+  const std::string v2 =
+      encode_match_meta_v2(MatchMeta{GameConfig{5, 1}, 2, {"a", "b", "a", "c", "a"}});
+  for (std::size_t cut = 0; cut < v2.size(); ++cut) {
+    EXPECT_FALSE(decode_match_meta_v2(v2.substr(0, cut)).has_value()) << "v2 cut at " << cut;
   }
 }
 
 TEST(MatchMeta, TrailingBytesAreRejected) {
-  const std::string full = encode_match_meta(MatchMeta{GameConfig{8, 2}, 3});
-  EXPECT_FALSE(decode_match_meta(full + '\0').has_value());
+  EXPECT_FALSE(decode_match_meta_v1(encode_match_meta_v1(MatchMeta{GameConfig{8, 2}, 3, {}}) + '\0')
+                   .has_value());
+  EXPECT_FALSE(
+      decode_match_meta_v2(
+          encode_match_meta_v2(MatchMeta{GameConfig{5, 1}, 2, {"a", "b", "a", "c", "a"}}) + '\0')
+          .has_value());
+}
+
+// A v2 roster must cover every seat: count disagreement is a broken
+// trace, not a partial answer.
+TEST(MatchMeta, V2RosterCountMismatchIsRejected) {
+  MatchMeta meta{GameConfig{5, 1}, 2, {"a", "b"}};
+  EXPECT_FALSE(decode_match_meta_v2(encode_match_meta_v2(meta)).has_value());
 }
 
 // The integration contract for 5b: a recorded match's trace opens with
@@ -75,11 +98,13 @@ TEST(MatchMeta, RecordedMatchTraceOpensWithDecodableMeta) {
   ASSERT_FALSE(records.empty());
   const TraceAnnotation* first = std::get_if<TraceAnnotation>(&records.front());
   ASSERT_NE(first, nullptr) << "meta annotation must precede every gateway record";
-  EXPECT_EQ(first->key, kMatchMetaKey);
-  const std::optional<MatchMeta> decoded = decode_match_meta(first->value);
+  EXPECT_EQ(first->key, kMatchMetaKeyV2);
+  const std::optional<MatchMeta> decoded = decode_match_meta_v2(first->value);
   ASSERT_TRUE(decoded.has_value());
   EXPECT_EQ(decoded->game, config.game);
   EXPECT_EQ(decoded->max_attempts, config.fallback.max_attempts);
+  // A uniform match still records the fully resolved roster.
+  EXPECT_EQ(decoded->seat_models, std::vector<std::string>(5, "mock"));
 
   std::size_t annotations = 0;
   for (const TraceRecord& record : records) {
