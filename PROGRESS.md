@@ -27,13 +27,14 @@ Rules for this file:
   reports, replay CLI, committed fixture, and the CI replay gate;
   Ollama backend adapter with minimal JSON helpers (issue #24, merged);
   arena seed derivation and portable seeded role assignment (issue #5
-  part 1, PR open); 227 tests plus the fixture replay gate, all
-  time-dependent behavior stepped on the simulated clock with zero
-  sleeps outside the real-clock integration and I/O paths.
+  part 1, merged); pure werewolf game state machine with exact event
+  streams (issue #5 part 2, PR open); 245 tests plus the fixture replay
+  gate, all time-dependent behavior stepped on the simulated clock with
+  zero sleeps outside the real-clock integration and I/O paths.
 - **Next issue up**: issue #5 (werewolf arena, v0.4), five PRs planned
-  on the issue: seeds+roles (PR open), game state machine, agents,
-  match runner, spectator CLI + verify. Then the manual real-Ollama
-  match demo.
+  on the issue: seeds+roles (merged), game state machine (PR open),
+  agents, match runner, spectator CLI + verify. Then the manual
+  real-Ollama match demo.
 
 ---
 
@@ -886,6 +887,56 @@ worth the writing material)**
 - Role enum values are fixed constants: roles land in transcripts and
   traces, so they are format, not implementation detail - same rule as
   the trace record kinds.
+
+**Dead ends**
+- None over the 30-minute bar this session.
+
+### 2026-08-09 - Issue #5 part 2: the pure werewolf state machine
+
+**Shipped**
+- Part 1 (seeds and roles) merged after a fully green CI run - the
+  macOS-pinned draw values held on Linux under both compilers, so the
+  portability design is proven, not assumed.
+- `src/arena/game_events.h`: the transcript event stream (roles, night
+  begins, wolf votes, seer inspections, deaths with cause and a
+  tie_broken flag, day begins, statements, votes, match end), every
+  payload with defaulted equality because replay verification diffs
+  event streams - the scheduler_events pattern reused.
+- `src/arena/werewolf_game.h`: WerewolfGame, the pure decision core.
+  pending() lists the queries a stage needs (night: all living wolves
+  plus the seer, one parallelizable batch; day: statements in seeded
+  per-round speaking order, then votes), step() validates the whole
+  answer batch against legal_targets() before mutating anything and
+  appends events. Plurality resolutions with seeded tie-breaks; win
+  check after every death; wolves win at parity.
+- 18 tests (245 total plus the fixture gate): exact opening and night
+  event streams, pinned speaking orders and tie-break victims, both win
+  conditions at exact rounds, validation leaving state untouched on
+  every error path, identical-script determinism event by event, and a
+  scripted 8-player match running to a win with zero intervention.
+
+**Decisions**
+- Answers are position-matched to pending() rather than keyed by
+  player: the pending order is deterministic, so agents can be queried
+  in parallel and response ARRIVAL order can never touch game state -
+  the same treat-completion-order-as-input discipline the scheduler
+  uses, applied before the concurrency exists (the match runner in
+  part 4 will fan these queries out through the gateway).
+- Validate-then-mutate in step(): an invalid batch returns a status and
+  changes nothing, pinned by a test that hammers every error path and
+  then asserts pending() and the event log are untouched. The
+  alternative (partial application with rollback) is exactly the kind
+  of state machine that cannot be trusted to replay.
+- The transcript is omniscient on purpose: wolf votes, seer verdicts,
+  and roles are all recorded. Hiding information is the spectator's job
+  (part 5 filters); the trace is the audit record and must contain
+  everything, including a tie_broken flag showing exactly where seeded
+  randomness participated.
+- Tie-breaks and speaking orders each consume their own named sub-seed
+  stream in game order, so identical answer histories draw identical
+  values regardless of how many ties earlier rounds had - and
+  below(bound <= 1) consuming no draw (part 1) is what keeps forced
+  choices from shifting the streams.
 
 **Dead ends**
 - None over the 30-minute bar this session.
