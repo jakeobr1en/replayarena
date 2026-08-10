@@ -55,7 +55,7 @@ FetchContent_MakeAvailable(httplib)
 target_include_directories(replayarena_gateway SYSTEM INTERFACE ${httplib_SOURCE_DIR})
 
 add_executable(replayarena src/main.cpp)
-target_link_libraries(replayarena PRIVATE replayarena_options)
+target_link_libraries(replayarena PRIVATE replayarena_options replayarena_gateway)
 
 enable_testing()
 add_subdirectory(tests)

@@ -43,4 +43,13 @@ replayarena_add_test(scheduler_test)
 replayarena_add_test(trace_recorder_test)
 replayarena_add_test(trace_test)
 replayarena_add_test(worker_pool_test)
+
+# The replay gate (SPEC 4.6): every test run - including all four CI
+# sanitizer jobs - replays the committed fixture trace through the real
+# binary. Divergence or corruption fails the build. Regenerate with
+# `replayarena record-fixture tests/fixtures/fixture.trace` when behavior
+# changes on purpose, and say so in the PR.
+add_test(NAME trace_fixture_replay
+         COMMAND replayarena replay ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/fixture.trace)
+set_tests_properties(trace_fixture_replay PROPERTIES TIMEOUT 60)
 replayarena_add_test(response_cache_stress_test)

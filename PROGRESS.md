@@ -26,11 +26,10 @@ Rules for this file:
   145 tests, all time-dependent behavior stepped on the simulated clock
   with zero sleeps outside the real-clock integration paths.
 - **v0.2.0 tagged and released** (scheduler, rate limiting, metrics).
-- **Next issue up**: issue #4 - trace format (merged), recording
-  integration (merged), replay harness with divergence reporting
-  (PR open as part 3a). Remaining: part 3b - replay CLI (exit codes
-  0/1/2), committed fixture trace, CI replay gate. Then the Ollama
-  adapter as its own issue.
+- **Next issue up**: issue #4 complete once part 3b merges (replay CLI,
+  committed fixture, CI replay gate - PR open). Then issue #24 (Ollama
+  adapter, split from #4) completes v0.3 scope; after that, issue #5:
+  the werewolf arena (v0.4).
 
 ---
 
@@ -733,6 +732,37 @@ Rules for this file:
   a racy run is timing-dependent, but replaying whatever got recorded
   must be clean regardless of which way the race went. That is the
   determinism claim in its strongest form.
+
+**Dead ends**
+- None over the 30-minute bar this session.
+
+### 2026-08-09 - Issue #4 part 3b: replay CLI, fixture, CI gate
+
+**Shipped**
+- Part 3a (replay harness) merged after a fully green CI run.
+- The replayarena binary is a real CLI now: `replay <trace>` (exit
+  codes 0 clean / 1 divergence / 2 corruption per SPEC 4.6, full
+  divergence report on stdout) and `record-fixture <trace>` (the
+  canonical deterministic workload; fixed seed and git-hash string so
+  regeneration is byte-identical unless behavior changed).
+- tests/fixtures/fixture.trace committed (3.4 KB, 69 records, includes
+  cancellations); new ctest trace_fixture_replay runs the real binary
+  against it, so all four CI sanitizer jobs replay the fixture on every
+  PR. Nondeterminism is now a build failure.
+- Verified by hand before committing: regenerated fixture is
+  byte-identical; one flipped bit replays as a divergence whose
+  rendered summaries match but whose SHA-256s differ (the case the
+  hashes exist for); truncation reports corruption, exit 2.
+- Issue #24 opened for the Ollama adapter (split from #4, as planned).
+
+**Decisions**
+- The CI replay gate is a ctest, not a workflow step: it inherits every
+  matrix job automatically, so the fixture replays under ASan and TSan
+  on both compilers with zero YAML changes.
+- The committed fixture doubles as the cross-platform determinism
+  check: recorded on macOS/arm64, replayed on Linux/x86-64 in CI. If
+  the canonical encoding were ever platform-dependent, this is the test
+  that catches it.
 
 **Dead ends**
 - None over the 30-minute bar this session.
