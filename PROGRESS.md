@@ -20,13 +20,14 @@ Rules for this file:
   eviction order; complete scheduler stack (issue #3 done): pure decision
   core, threaded driver, worker pool, benchmarks; per-client token-bucket
   rate limiting in front of the ingress queue (issue #15, merged);
-  Prometheus metrics primitives and registry (issue #17 part 1, PR open);
-  136 tests, all time-dependent behavior stepped on the simulated clock
-  with zero sleeps outside the two real-clock integration paths.
-- **Next issue up**: issue #17 parts 2 and 3 - gateway instrumentation
-  (with the metrics-on/off event-stream invariance test) and the
-  /metrics endpoint (brings in cpp-httplib). Then #4 (trace
-  record/replay).
+  Prometheus metrics primitives, registry, and full gateway
+  instrumentation with the metrics-on/off invariance test (issue #17
+  parts 1 and 2; part 2 PR open); 141 tests, all time-dependent behavior
+  stepped on the simulated clock with zero sleeps outside the two
+  real-clock integration paths.
+- **Next issue up**: issue #17 part 3 - the /metrics HTTP endpoint
+  (brings in cpp-httplib, the dependency pre-justified in SPEC section
+  7). Then #4 (trace record/replay).
 
 ---
 
@@ -538,6 +539,51 @@ Rules for this file:
 
 **Dead ends**
 - None over the 30-minute bar this session.
+
+### 2026-08-09 - Issue #17 part 2: gateway instrumentation
+
+**Shipped**
+- Part 1 (primitives) merged after a fully green CI run.
+- Scheduler now takes an optional MetricsRegistry (nullptr = zero
+  metrics work): queue depth gauge, batch size histogram,
+  arrival-to-outcome latency histogram (kOk outcomes only), completed
+  outcomes by status, core rejections by reason, and front-door
+  refusals (rate_limited / queue_full) as a separate
+  gateway_submit_rejected_total family, because a refusal that never
+  entered the gateway is a different fact than a core rejection.
+- CacheMetricsCollector: bridges ResponseCache::stats() to registry
+  counters at scrape time by delta (monotonic, as Prometheus requires);
+  the cache hot path carries zero metrics work.
+- The SPEC 4.5 gate as a test: scheduler event streams compare equal
+  with metrics on and off. 5 new tests (141 total).
+- Bench: driver-ceiling scenario with a live registry. Measured (M4
+  Pro, -O3, 3 runs): 2.6-3.8M req/s both with and without metrics, no
+  consistent winner - instrumentation cost is below run-to-run noise.
+
+**Decisions**
+- Latency is measured arrival-to-outcome on the scheduler thread, not
+  submit-to-outcome: both ends of the interval happen on one thread, so
+  the arrival-stamp map needs no lock and metrics add no
+  synchronization anywhere. The excluded ingress-queue wait is what the
+  bench measures separately.
+- Instruments are registered in the member-init list, before the
+  scheduler thread starts, because that thread reads the pointers. The
+  rate limiter stays in the ctor body (submit-thread only); same
+  pattern, different owner, and mixing them up would be a data race the
+  invariance test cannot catch.
+- Latency observed only for kOk outcomes: a reject storm would
+  otherwise drag p50 toward zero and make the histogram lie about
+  service latency.
+
+**Dead ends**
+- First comparison run showed metrics-on 2x FASTER than metrics-off -
+  obviously wrong, and worth the diagnosis time: the first
+  ceiling-scale run in the process pays cold-cache/page-fault costs
+  that swamp the effect being measured, so whichever scenario ran
+  second looked faster. Order-swapping confirmed it followed position,
+  not scenario. Fix: a discarded warm-up run before the measured
+  ceiling rows. Under the 30-minute bar, but recorded because it is a
+  benchmarking trap worth remembering.
 
 ---
 
