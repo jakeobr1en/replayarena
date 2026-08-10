@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gateway/backend.h"
+#include "gateway/ctype_warmup.h"
 #include "gateway/json_lite.h"
 #include "gateway/request.h"
 
@@ -51,7 +52,11 @@ class OllamaBackend final : public Backend {
     std::chrono::milliseconds read_timeout{120000};
   };
 
-  explicit OllamaBackend(Options options) : options_(std::move(options)) {}
+  explicit OllamaBackend(Options options) : options_(std::move(options)) {
+    // Before worker threads exist: their first concurrent HTTP responses
+    // would otherwise race in libstdc++'s lazy ctype caches (see header).
+    warm_ctype_caches();
+  }
 
   [[nodiscard]] std::vector<BackendResponse> execute(const Batch& batch) override {
     httplib::Client client(options_.host, options_.port);

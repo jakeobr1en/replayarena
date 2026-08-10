@@ -814,6 +814,28 @@ Rules for this file:
   record-then-replay-offline test proves the mechanics end to end, and
   the real-model run stays an open manual checkbox on issue #24.
 
+**The CI failure that earned its entry (under the 30-minute bar, but
+worth the writing material)**
+- First push: ASan green on both compilers, TSan FAILED on both. The
+  report: a data race in std::ctype<char>::narrow, reached from
+  std::regex compilation inside cpp-httplib's parse_status_line, from
+  the new 4-thread concurrent-execute test. Root cause: httplib parses
+  status lines with a thread_local regex, and libstdc++ memoizes
+  ctype narrow()/widen() results lazily in a shared per-facet cache
+  with plain char writes - two threads compiling their first regex
+  concurrently race on that cache. The writes store identical values,
+  but an idempotent data race is still a data race, and the local test
+  runs could never catch it (both sanitizer runtimes are broken on this
+  macOS host; libc++ has no such lazy cache anyway). Fix:
+  `src/gateway/ctype_warmup.h` warms every cache cell once,
+  single-threaded, from the constructors of the two components that own
+  HTTP threads (OllamaBackend, MetricsEndpoint - the latter had the
+  same latent race under concurrent first scrapes, never fired because
+  the endpoint tests scrape sequentially). Chosen over a TSan
+  suppression: making lazy init not lazy removes the race; a
+  suppression would only hide this one and anything else in that
+  function forever.
+
 **Dead ends**
 - None over the 30-minute bar this session.
 
@@ -844,3 +866,6 @@ Rules for this file:
   hardening anyway.
 - An unbounded buffer is not generosity, it is deferred latency: cap it
   and let backpressure tell the truth.
+- An idempotent data race is still a data race: libstdc++ lazily caches
+  ctype conversions with plain char writes, and the fix is to make lazy
+  initialization not lazy, not to teach the sanitizer to look away.

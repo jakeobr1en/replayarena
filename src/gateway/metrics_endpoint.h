@@ -1,5 +1,6 @@
 #pragma once
 
+#include "gateway/ctype_warmup.h"
 #include "gateway/metrics.h"
 
 #include <functional>
@@ -27,6 +28,10 @@ class MetricsEndpoint {
   explicit MetricsEndpoint(const MetricsRegistry& registry,
                            std::function<void()> before_scrape = {})
       : registry_(registry), before_scrape_(std::move(before_scrape)) {
+    // Same latent race as the Ollama adapter: two server-pool threads
+    // parsing their first request lines concurrently would race in
+    // libstdc++'s lazy ctype caches (see ctype_warmup.h).
+    warm_ctype_caches();
     server_.Get("/metrics", [this](const httplib::Request&, httplib::Response& response) {
       if (before_scrape_) {
         before_scrape_();
