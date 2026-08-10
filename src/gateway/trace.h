@@ -31,9 +31,16 @@ namespace replayarena {
 // every platform: all integers little-endian fixed-width (explicit shifts,
 // never memcpy of host-order values), strings length-prefixed (embedded
 // NULs safe), timestamps as i64 nanoseconds since the clock epoch, enums
-// as fixed u8 values that are part of the format contract. Wall-time
-// annotation records can be added later as an additive kind that
-// comparison strips (SPEC section 6).
+// as fixed u8 values that are part of the format contract.
+//
+// Annotations (kAnnotation) are the additive kind SPEC section 6 reserves:
+// opaque key/value records that carry layered metadata (the arena's match
+// config, future wall-time stamps) without the gateway format learning
+// their meaning. Replay comparison strips them - an annotation is data
+// ABOUT the run, never an input to it - and readers that do not know a
+// key simply ignore that annotation. The format version stays unchanged
+// because adding a kind is exactly the extension the framing was built
+// for; traces without annotations are byte-identical to before.
 
 constexpr inline std::uint32_t kTraceFormatVersion = 1;
 
@@ -126,6 +133,7 @@ enum class RecordKind : std::uint8_t {
   kShutdownInput = 5,
   kEvent = 6,
   kOutcome = 7,
+  kAnnotation = 8,
 };
 
 struct TraceHeader {
@@ -183,10 +191,20 @@ struct TraceOutcome {
   friend bool operator==(const TraceOutcome&, const TraceOutcome&) = default;
 };
 
+// Layered metadata about the run: an opaque key/value pair. The key names
+// the schema of the value bytes (e.g. the arena's match config); the
+// gateway records and reads annotations without interpreting them, and
+// replay comparison strips them (they are never core inputs).
+struct TraceAnnotation {
+  std::string key;
+  std::string value;
+  friend bool operator==(const TraceAnnotation&, const TraceAnnotation&) = default;
+};
+
 // Everything after the header. The header is not a member: it appears
 // exactly once, first, and the reader surfaces it separately.
 using TraceRecord = std::variant<TraceArrival, TraceCompletion, TraceTimeInput, TraceShutdownInput,
-                                 TraceEvent, TraceOutcome>;
+                                 TraceEvent, TraceOutcome, TraceAnnotation>;
 
 // --- codec -------------------------------------------------------------
 
@@ -413,6 +431,17 @@ inline bool decode(ByteReader& r, TraceOutcome& out) {
   return !r.failed();
 }
 
+inline void encode(ByteWriter& w, const TraceAnnotation& r) {
+  w.str(r.key);
+  w.str(r.value);
+}
+
+inline bool decode(ByteReader& r, TraceAnnotation& out) {
+  out.key = r.str();
+  out.value = r.str();
+  return !r.failed();
+}
+
 inline RecordKind record_kind(const TraceRecord& record) {
   return std::visit(
       [](const auto& r) {
@@ -427,9 +456,11 @@ inline RecordKind record_kind(const TraceRecord& record) {
           return RecordKind::kShutdownInput;
         } else if constexpr (std::is_same_v<R, TraceEvent>) {
           return RecordKind::kEvent;
-        } else {
-          static_assert(std::is_same_v<R, TraceOutcome>);
+        } else if constexpr (std::is_same_v<R, TraceOutcome>) {
           return RecordKind::kOutcome;
+        } else {
+          static_assert(std::is_same_v<R, TraceAnnotation>);
+          return RecordKind::kAnnotation;
         }
       },
       record);

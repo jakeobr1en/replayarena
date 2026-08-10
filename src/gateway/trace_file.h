@@ -195,6 +195,13 @@ class TraceReader {
       }
       break;
     }
+    case RecordKind::kAnnotation: {
+      TraceAnnotation r;
+      if (decode(reader, r)) {
+        out = std::move(r);
+      }
+      break;
+    }
     case RecordKind::kHeader: // a second header is corruption
       break;
     }

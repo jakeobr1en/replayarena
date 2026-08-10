@@ -3,6 +3,7 @@
 #include "arena/agent_parser.h"
 #include "arena/agent_prompts.h"
 #include "arena/game_events.h"
+#include "arena/match_meta.h"
 #include "arena/werewolf_game.h"
 #include "gateway/backend.h"
 #include "gateway/clock.h"
@@ -227,6 +228,16 @@ inline MatchResult run_match(const MatchConfig& config, const Clock& clock, Back
   std::optional<WerewolfGame> game = WerewolfGame::create(config.game, config.master_seed);
   if (!game.has_value()) {
     return result;
+  }
+
+  // The match parameters land in the trace before any gateway record, so
+  // the trace alone reconstructs the match (part 5's verify/spectator
+  // consume this). Written before the Scheduler exists: the recorder's
+  // single-thread contract still belongs to this thread here.
+  if (recorder != nullptr) {
+    recorder->record_annotation(
+        std::string(kMatchMetaKey),
+        encode_match_meta(MatchMeta{config.game, config.fallback.max_attempts}));
   }
 
   runner_detail::OutcomeCollector collector;

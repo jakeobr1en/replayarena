@@ -216,6 +216,22 @@ TEST(Replay, RunWithCancellationsReplaysClean) {
   EXPECT_EQ(result.verdict, ReplayVerdict::kClean);
 }
 
+TEST(Replay, AnnotationsAnywhereInTheStreamAreStrippedFromComparison) {
+  const std::string bytes = record_driver_run(5);
+  const std::size_t original_matched = replay_trace(bytes).records_matched;
+  // Front, middle, and tail: an annotation is data about the run, so its
+  // position must never affect the verdict (SPEC section 6 stripping).
+  const std::string annotated = rewrite(bytes, [](std::vector<TraceRecord>& records) {
+    records.emplace_back(TraceAnnotation{"tail-note", ""});
+    records.insert(records.begin() + static_cast<std::ptrdiff_t>(records.size() / 2),
+                   TraceRecord{TraceAnnotation{"mid-note", std::string("\0v", 2)}});
+    records.insert(records.begin(), TraceRecord{TraceAnnotation{"front-note", "value"}});
+  });
+  const ReplayResult result = replay_trace(annotated);
+  EXPECT_EQ(result.verdict, ReplayVerdict::kClean);
+  EXPECT_EQ(result.records_matched, original_matched + 3);
+}
+
 TEST(Replay, RacyMidFlightCancellationStillReplaysClean) {
   // The recording of a racy run is timing-dependent; replaying whatever
   // was recorded must be clean regardless of which way the race went.

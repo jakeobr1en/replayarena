@@ -146,9 +146,11 @@ inline std::string render_record(const TraceRecord& record) {
           return "ShutdownInput{}";
         } else if constexpr (std::is_same_v<R, TraceEvent>) {
           return "Event{" + render_event(r.event) + "}";
-        } else {
-          static_assert(std::is_same_v<R, TraceOutcome>);
+        } else if constexpr (std::is_same_v<R, TraceOutcome>) {
           return render_outcome(r.outcome);
+        } else {
+          static_assert(std::is_same_v<R, TraceAnnotation>);
+          return "Annotation{key=" + r.key + " value_bytes=" + std::to_string(r.value.size()) + "}";
         }
       },
       record);
@@ -254,6 +256,13 @@ inline ReplayResult replay_trace(const std::string& trace_bytes) {
 
   for (std::size_t i = 0; i < records.size(); ++i) {
     const TraceRecord& record = records[i];
+    if (std::holds_alternative<TraceAnnotation>(record)) {
+      // Annotations are data about the run, never inputs to it: replay
+      // comparison strips them (SPEC section 6). Counted as matched so
+      // record indices in reports stay aligned with the file.
+      matched(render_record(record));
+      continue;
+    }
     if (const TraceEvent* expected = std::get_if<TraceEvent>(&record)) {
       if (sink.events.empty()) {
         return diverge(i, expected->event.tick, "scheduler", render_record(record),
