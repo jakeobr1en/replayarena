@@ -11,7 +11,7 @@ Rules for this file:
 
 ## Status
 
-- **Current phase**: v0.2 in progress (v0.1 complete, tagged v0.1.0).
+- **Current phase**: v0.3 in progress (v0.1.0 and v0.2.0 tagged).
 - **What works today**: bounded MPSC `RequestQueue<T>` with backpressure,
   cancellation, and close/drain semantics; injected `Clock` abstraction
   (`SteadyClock` production, `SimulatedClock` manual advance); canonical
@@ -20,16 +20,17 @@ Rules for this file:
   eviction order; complete scheduler stack (issue #3 done): pure decision
   core, threaded driver, worker pool, benchmarks; per-client token-bucket
   rate limiting in front of the ingress queue (issue #15, merged);
-  complete Prometheus metrics (issue #17): primitives and registry,
-  full gateway instrumentation with the metrics-on/off invariance test,
-  and the /metrics HTTP endpoint on cpp-httplib (part 3 PR open);
-  145 tests, all time-dependent behavior stepped on the simulated clock
-  with zero sleeps outside the real-clock integration paths.
-- **v0.2.0 tagged and released** (scheduler, rate limiting, metrics).
-- **Next issue up**: issue #4 complete once part 3b merges (replay CLI,
-  committed fixture, CI replay gate - PR open). Then issue #24 (Ollama
-  adapter, split from #4) completes v0.3 scope; after that, issue #5:
-  the werewolf arena (v0.4).
+  complete Prometheus metrics (issue #17 done): primitives, gateway
+  instrumentation with the metrics-on/off invariance test, /metrics
+  endpoint; complete trace record/replay (issue #4 done): canonical
+  binary format, live-run recording, replay harness with divergence
+  reports, replay CLI, committed fixture, and the CI replay gate;
+  Ollama backend adapter with minimal JSON helpers (issue #24, PR open);
+  209 tests plus the fixture replay gate, all time-dependent behavior
+  stepped on the simulated clock with zero sleeps outside the
+  real-clock integration and I/O paths.
+- **Next issue up**: issue #24 merges to complete v0.3 scope (tag
+  v0.3.0). After that, issue #5: the werewolf arena (v0.4).
 
 ---
 
@@ -763,6 +764,55 @@ Rules for this file:
   check: recorded on macOS/arm64, replayed on Linux/x86-64 in CI. If
   the canonical encoding were ever platform-dependent, this is the test
   that catches it.
+
+**Dead ends**
+- None over the 30-minute bar this session.
+
+### 2026-08-09 - Issue #24: Ollama adapter; recorded traffic replays offline
+
+**Shipped**
+- Part 3b (replay CLI, fixture, CI gate) merged after a fully green CI
+  run; issue #4 closed complete.
+- `src/gateway/json_lite.h`: minimal JSON helpers - a string-literal
+  emitter for hand-built request bodies and a top-level string-field
+  extractor that walks the object token by token, skips nested values of
+  any type, and decodes escapes (including \uXXXX surrogate pairs) to
+  exact UTF-8. Malformed input is a nullopt verdict, never a guess.
+- `src/gateway/ollama_backend.h`: OllamaBackend drives POST /api/generate
+  over cpp-httplib with streaming off; temperature and seed rendered via
+  std::to_chars so request bytes are a pure function of the value on
+  every platform. backend.h gained kBackendErrorPrefix: adapter-detected
+  failures (transport, non-200, unparseable reply) become in-payload
+  error strings behind one documented prefix, so nothing throws across
+  the boundary and failures land in traces like any other bytes.
+- 30 new tests (209 total plus the fixture gate): 16 pinning the JSON
+  codec exactly, 14 against a local cpp-httplib stub speaking the Ollama
+  wire shape - exact request bytes with escaping and sampling options,
+  exact response extraction, error mapping for status/parse/unreachable/
+  read-timeout, a 4-thread concurrent-execute TSan target, and the
+  issue's core claim as one test: a gateway run recorded through the
+  adapter replays kClean after the stub server is destroyed.
+
+**Decisions**
+- JSON handled in-tree, not a dependency: the adapter needs exactly two
+  operations (emit a string literal, extract one string field), and a
+  JSON library for that fails the SPEC section 7 bar - the SHA-256
+  reasoning again. The extractor is a real scanner because response
+  bytes land in traces verbatim, so decoding must be exact or refuse.
+- Sampling params (temperature, seed) are backend-level options, not
+  per-request fields: Request carries no sampling params today, and
+  adding them ripples into the trace format (TraceArrival encoding,
+  format version bump, fixture regeneration). Deferred until the arena
+  (v0.4) shows what per-request sampling it actually needs.
+- Thread safety by construction: a fresh httplib::Client per execute()
+  call, because one Client is not safe for concurrent requests over its
+  connection. The extra loopback TCP connect per batch is noise next to
+  model inference time; no lock, nothing to get wrong.
+- Real-Ollama manual verification NOT performed this session: no Ollama
+  on this host, and installing a multi-GB model server was out of scope
+  for the sitting. Stated plainly in the PR; the stub-based
+  record-then-replay-offline test proves the mechanics end to end, and
+  the real-model run stays an open manual checkbox on issue #24.
 
 **Dead ends**
 - None over the 30-minute bar this session.
