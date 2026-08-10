@@ -15,6 +15,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <variant>
@@ -228,6 +229,12 @@ inline ReplayResult replay_trace(const std::string& trace_bytes) {
   std::deque<RequestOutcome> pending_outcomes;
   std::deque<std::string> context;
   std::size_t input_ordinal = 0;
+  // Batches the replayed core has dispatched and not yet completed. The
+  // core asserts (and in release builds would corrupt state) if fed a
+  // completion for a batch it never dispatched - a live driver cannot do
+  // that, but a tampered trace can, and replay is the untrusted-input
+  // boundary. Such a record is a structural divergence, not a crash.
+  std::set<std::uint64_t> outstanding_batches;
 
   const auto matched = [&](const std::string& rendered) {
     ++result.records_matched;
@@ -317,6 +324,10 @@ inline ReplayResult replay_trace(const std::string& trace_bytes) {
         request.cancel_token = tokens.at(arrival->request_id);
         step = core.on_arrival(std::move(request), arrival->now);
       } else if (const TraceCompletion* completion = std::get_if<TraceCompletion>(&record)) {
+        if (outstanding_batches.erase(completion->batch_id) == 0) {
+          return diverge(i, 0, "structure", "<completion for a batch this replay dispatched>",
+                         render_record(record), sha256_hex(""), record_sha256(record));
+        }
         step = core.on_completion(completion->batch_id, completion->responses, completion->now);
       } else if (const TraceTimeInput* time = std::get_if<TraceTimeInput>(&record)) {
         step = core.on_time(time->now);
@@ -324,6 +335,9 @@ inline ReplayResult replay_trace(const std::string& trace_bytes) {
         step = core.begin_shutdown();
       }
       ++input_ordinal;
+      for (const Batch& batch : step.dispatches) {
+        outstanding_batches.insert(batch.id);
+      }
       for (RequestOutcome& outcome : step.outcomes) {
         pending_outcomes.push_back(std::move(outcome));
       }

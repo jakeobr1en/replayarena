@@ -279,6 +279,26 @@ TEST(Replay, SynthesizedBatchTraceReplaysClean) {
   EXPECT_EQ(replay_trace(synthesize_batch_trace()).verdict, ReplayVerdict::kClean);
 }
 
+// A tampered trace can hold a completion for a batch the core never
+// dispatched; feeding it would trip the core's inflight assertion (and
+// corrupt state in release builds). Replay is the untrusted-input
+// boundary, so it must report structure divergence, never crash.
+TEST(Replay, CompletionForUndispatchedBatchIsStructureDivergence) {
+  const std::string bytes = record_driver_run(5);
+  const std::string tampered = rewrite(bytes, [](std::vector<TraceRecord>& records) {
+    for (TraceRecord& record : records) {
+      if (TraceCompletion* completion = std::get_if<TraceCompletion>(&record)) {
+        completion->batch_id += 9999;
+        return;
+      }
+    }
+    FAIL() << "no completion record";
+  });
+  const ReplayResult result = replay_trace(tampered);
+  ASSERT_EQ(result.verdict, ReplayVerdict::kDivergence);
+  EXPECT_EQ(result.divergence->component, "structure");
+}
+
 TEST(Replay, CorruptTraceIsCorruptionNotDivergence) {
   const std::string bytes = record_driver_run(3);
   const ReplayResult truncated = replay_trace(bytes.substr(0, bytes.size() - 3));
