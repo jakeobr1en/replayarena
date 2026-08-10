@@ -1,6 +1,7 @@
 #include "arena/match_replay.h"
 #include "arena/match_runner.h"
 #include "arena/spectator.h"
+#include "arena/tournament.h"
 #include "gateway/clock.h"
 #include "gateway/mock_backend.h"
 #include "gateway/ollama_backend.h"
@@ -17,6 +18,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <mutex>
@@ -54,6 +56,12 @@
 //     trace-file, and renders it. The backend is the deterministic mock
 //     unless --ollama is given (which requires --model). Exit 0 iff the
 //     match completed and the trace was written.
+//
+//   replayarena tournament <out-dir> [flags]
+//     Runs N matches from one tournament seed (issue #36): per-match
+//     master seeds and seat rosters are derived sub-seeds, so the whole
+//     tournament is reproducible from one number. Writes match-<i>.trace
+//     per match plus index.txt. Exit 0 iff every match completed.
 //
 //   replayarena record-fixture <trace-file>
 //     Records the canonical fixture workload (deterministic mock-backend
@@ -323,6 +331,151 @@ int run_match_cmd(const MatchCliOptions& options) {
   return 0;
 }
 
+// --- the tournament command --------------------------------------------
+
+struct TournamentCliOptions {
+  const char* out_dir = nullptr;
+  arena::TournamentConfig config;
+  std::optional<std::string> ollama_host;
+  int ollama_port = 0;
+};
+
+std::vector<std::string> split_csv(std::string_view text) {
+  std::vector<std::string> out;
+  while (!text.empty()) {
+    const std::size_t comma = text.find(',');
+    out.emplace_back(text.substr(0, comma));
+    if (comma == std::string_view::npos) {
+      break;
+    }
+    text.remove_prefix(comma + 1);
+  }
+  return out;
+}
+
+// Parses `tournament <out-dir> [flags]`; false (with a stderr message)
+// on malformed input - no silent defaults for malformed values.
+bool parse_tournament_options(int argc, char** argv, TournamentCliOptions& options) {
+  if (argc < 3 || std::string_view(argv[2]).substr(0, 2) == "--") {
+    std::fprintf(stderr, "tournament: first argument must be the output directory\n");
+    return false;
+  }
+  options.out_dir = argv[2];
+  options.config.models = {"mock"};
+  options.config.match_count = 1;
+  options.config.seed = 1;
+  options.config.game.player_count = 7;
+  options.config.query_timeout = std::chrono::seconds(120);
+  options.config.gateway.worker_count = 4;
+  options.config.git_hash = "cli";
+  for (int i = 3; i < argc; ++i) {
+    const std::string_view flag(argv[i]);
+    if (i + 1 >= argc) {
+      std::fprintf(stderr, "tournament: %s needs a value\n", argv[i]);
+      return false;
+    }
+    const char* value = argv[++i];
+    std::uint64_t number = 0;
+    if (flag == "--models") {
+      options.config.models = split_csv(value);
+    } else if (flag == "--matches" && parse_u64_arg(value, number) && number > 0) {
+      options.config.match_count = static_cast<std::size_t>(number);
+    } else if (flag == "--seed" && parse_u64_arg(value, number)) {
+      options.config.seed = number;
+    } else if (flag == "--players" && parse_u64_arg(value, number) && number > 0) {
+      options.config.game.player_count = static_cast<std::size_t>(number);
+    } else if (flag == "--discussion-rounds" && parse_u64_arg(value, number)) {
+      options.config.game.discussion_rounds = static_cast<std::size_t>(number);
+    } else if (flag == "--max-attempts" && parse_u64_arg(value, number) && number > 0) {
+      options.config.fallback.max_attempts = static_cast<std::size_t>(number);
+    } else if (flag == "--ollama") {
+      std::string host;
+      int port = 0;
+      if (!parse_host_port(value, host, port)) {
+        std::fprintf(stderr, "tournament: --ollama expects HOST:PORT, got %s\n", value);
+        return false;
+      }
+      options.ollama_host = std::move(host);
+      options.ollama_port = port;
+    } else {
+      std::fprintf(stderr, "tournament: unknown or malformed option %s %s\n", argv[i - 1], value);
+      return false;
+    }
+  }
+  if (!arena::tournament_config_valid(options.config)) {
+    std::fprintf(stderr, "tournament: --models must be non-empty names, --matches >= 1\n");
+    return false;
+  }
+  if (options.ollama_host.has_value() &&
+      options.config.models == std::vector<std::string>{"mock"}) {
+    std::fprintf(stderr, "tournament: --ollama requires --models (Ollama model names)\n");
+    return false;
+  }
+  return true;
+}
+
+int run_tournament_cmd(const TournamentCliOptions& options) {
+  std::error_code ec;
+  std::filesystem::create_directories(options.out_dir, ec);
+  if (ec) {
+    std::fprintf(stderr, "tournament: cannot create %s: %s\n", options.out_dir,
+                 ec.message().c_str());
+    return 2;
+  }
+
+  std::unique_ptr<Backend> backend;
+  if (options.ollama_host.has_value()) {
+    OllamaBackend::Options ollama;
+    ollama.host = *options.ollama_host;
+    ollama.port = options.ollama_port;
+    ollama.seed = options.config.seed;
+    ollama.temperature = 0.0;
+    backend = std::make_unique<OllamaBackend>(std::move(ollama));
+  } else {
+    // The mock keys output on (seed, model, prompt), so distinct model
+    // labels behave as distinct deterministic "models" - useful for
+    // exercising mixed-seat tournaments without a model server.
+    backend = std::make_unique<MockBackend>(options.config.seed);
+  }
+
+  SteadyClock clock;
+  std::vector<arena::TournamentMatchResult> results;
+  bool all_completed = true;
+  for (std::size_t i = 0; i < options.config.match_count; ++i) {
+    const std::filesystem::path trace_path =
+        std::filesystem::path(options.out_dir) / ("match-" + std::to_string(i) + ".trace");
+    std::ofstream out(trace_path, std::ios::binary | std::ios::trunc);
+    if (!out) {
+      std::fprintf(stderr, "tournament: cannot write %s\n", trace_path.string().c_str());
+      return 2;
+    }
+    arena::TournamentMatchResult result =
+        arena::run_tournament_match(options.config, i, clock, *backend, out);
+    out.flush();
+    if (!result.result.completed || !out) {
+      std::fprintf(stderr, "tournament: match %zu failed\n", i);
+      all_completed = false;
+    } else {
+      std::printf("%s winner=%s rounds=%zu fallbacks=%zu sha256=%s\n", result.trace_name.c_str(),
+                  result.result.winner == arena::Team::kVillage ? "village" : "werewolves",
+                  result.result.rounds, result.result.stats.fallbacks,
+                  result.transcript_hash.c_str());
+    }
+    results.push_back(std::move(result));
+  }
+
+  const std::filesystem::path index_path = std::filesystem::path(options.out_dir) / "index.txt";
+  std::ofstream index(index_path, std::ios::binary | std::ios::trunc);
+  index << arena::render_tournament_index(options.config, results);
+  index.flush();
+  if (!index) {
+    std::fprintf(stderr, "tournament: cannot write %s\n", index_path.string().c_str());
+    return 2;
+  }
+  std::printf("recorded %zu matches + index in %s\n", results.size(), options.out_dir);
+  return all_completed ? 0 : 1;
+}
+
 // Mirrors the replay tests' recorded workload: 10 sequential requests on a
 // SimulatedClock, three of them cancelled before submission so the core
 // deterministically observes the cancels at arrival.
@@ -411,6 +564,13 @@ int main(int argc, char** argv) {
     }
     return run_match_cmd(options);
   }
+  if (argc >= 2 && std::string(argv[1]) == "tournament") {
+    TournamentCliOptions options;
+    if (!parse_tournament_options(argc, argv, options)) {
+      return 64;
+    }
+    return run_tournament_cmd(options);
+  }
   if (argc == 3 && std::string(argv[1]) == "record-fixture") {
     return run_record_fixture(argv[2]);
   }
@@ -421,6 +581,9 @@ int main(int argc, char** argv) {
                "       replayarena match <trace-file> [--players N] [--seed S]\n"
                "                         [--discussion-rounds R] [--max-attempts K]\n"
                "                         [--model NAME] [--ollama HOST:PORT] [--omniscient]\n"
+               "       replayarena tournament <out-dir> [--models A,B,...] [--matches N]\n"
+               "                         [--seed S] [--players P] [--discussion-rounds R]\n"
+               "                         [--max-attempts K] [--ollama HOST:PORT]\n"
                "       replayarena record-fixture <trace-file>\n");
   return 64;
 }
